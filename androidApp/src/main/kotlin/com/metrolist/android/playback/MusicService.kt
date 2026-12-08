@@ -64,6 +64,7 @@ import com.metrolist.android.constants.MediaSessionConstants
 import com.metrolist.android.data.PlayHistoryRepository
 import com.metrolist.android.deviceconnect.AndroidDeviceConnect
 import com.metrolist.android.listentogether.AndroidListenTogetherManager
+import com.metrolist.android.local.LocalMediaScanner
 import com.metrolist.android.models.PersistPlayerState
 import com.metrolist.android.models.PlaybackPersistenceWriter
 import com.metrolist.android.models.decodePersistPlayerState
@@ -3294,6 +3295,18 @@ class MusicService :
         wantVideo: Boolean = song.isVideoSong,
     ): PlaybackFetchResult =
         withContext(Dispatchers.IO) {
+            LocalMediaScanner.resolvePlaybackUri(song.id)?.let { localUri ->
+                return@withContext PlaybackFetchResult(
+                    resource =
+                        PlaybackResource(
+                            videoId = song.id,
+                            url = localUri.toString(),
+                            clientName = "local",
+                            mimeType = contentResolver.getType(localUri),
+                            durationSeconds = song.duration?.toLong(),
+                        ),
+                )
+            }
             val connected = PlaybackNetworkStateStore.current.connected
             // Video mode stays on across songs, but a plain song has no video of its own, so its saved file wins.
             val skipSavedAudio = wantVideo && connected && (song.isVideoSong || song.isPodcast)

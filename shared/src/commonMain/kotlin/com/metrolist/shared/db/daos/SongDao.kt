@@ -318,6 +318,9 @@ interface SongDao {
     @Query("SELECT * FROM song WHERE id IN (:ids)")
     suspend fun songEntitiesByIds(ids: List<String>): List<SongEntity>
 
+    @Query("SELECT * FROM song WHERE id LIKE 'local_%'")
+    suspend fun getLocalSongEntities(): List<SongEntity>
+
     @Query("SELECT * FROM artist WHERE id IN (:ids)")
     suspend fun artistEntitiesByIds(ids: List<String>): List<ArtistEntity>
 

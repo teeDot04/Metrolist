@@ -6,15 +6,20 @@
 
 package com.metrolist.android.ui.screens
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -41,6 +46,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenuGroup
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ElevatedAssistChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -83,10 +89,12 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.metrolist.android.LocalMiniPlayerBottomInset
 import com.metrolist.android.extensions.isInternetConnected
 import com.metrolist.android.listentogether.AndroidListenTogetherManager
+import com.metrolist.android.local.LocalMediaScanner
 import com.metrolist.android.playback.LocalPlayerConnection
 import com.metrolist.android.ui.component.AdaptiveModalBottomSheet
 import com.metrolist.android.ui.component.SwipeGestureHandler
@@ -193,6 +201,7 @@ fun LibraryScreen(
     onNavigateToPodcast: (String) -> Unit = {},
     onNavigateToAutoPlaylist: ((String) -> Unit)? = null,
     onNavigateToPlaylistImport: () -> Unit = {},
+    onScanLocalMusic: (() -> Unit)? = null,
     floatingActionsBottomInset: State<Dp>,
     scrollToTopEvents: Flow<Long> = emptyFlow(),
     viewModel: LibraryViewModel = koinViewModel(),
@@ -214,6 +223,43 @@ fun LibraryScreen(
     val context = LocalContext.current
     val database: MusicDatabase = koinInject()
     val scope = rememberCoroutineScope()
+    val audioPermission =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+    var isScanningLocal by remember { mutableStateOf(false) }
+
+    fun runLocalScan() {
+        if (isScanningLocal) return
+        isScanningLocal = true
+        scope.launch {
+            try {
+                val result = LocalMediaScanner.scanAndSave(context, database)
+                Toast.makeText(
+                    context,
+                    "Scanned ${result.totalFound} local tracks (${result.addedOrUpdated} updated)",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Toast.makeText(context, errorOccurredText, Toast.LENGTH_SHORT).show()
+            } finally {
+                isScanningLocal = false
+            }
+        }
+    }
+
+    val audioPermissionLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                runLocalScan()
+            } else {
+                Toast.makeText(context, "Audio permission is required to scan local music", Toast.LENGTH_SHORT).show()
+            }
+        }
     var searchQuery by remember { mutableStateOf("") }
     val libraryGridState = rememberLazyGridState()
     val activeLibraryGridState = rememberLibrarySearchScrollState(searchQuery, libraryGridState)
@@ -839,6 +885,29 @@ fun LibraryScreen(
                 },
                 modifier = Modifier.fillMaxSize(),
             ) { content() }
+        }
+
+        if (selectedFilter != LibraryFilter.PODCASTS) {
+            ElevatedAssistChip(
+                onClick = {
+                    if (onScanLocalMusic != null) {
+                        onScanLocalMusic()
+                    } else if (
+                        ContextCompat.checkSelfPermission(context, audioPermission) ==
+                        PackageManager.PERMISSION_GRANTED
+                    ) {
+                        runLocalScan()
+                    } else {
+                        audioPermissionLauncher.launch(audioPermission)
+                    }
+                },
+                enabled = !isScanningLocal,
+                label = { Text(if (isScanningLocal) "Scanning…" else "Scan local music") },
+                modifier =
+                    Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 16.dp, bottom = floatingActionsBottomInset.value + 16.dp),
+            )
         }
 
         ScrollingAddButton(

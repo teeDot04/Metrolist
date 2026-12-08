@@ -19,6 +19,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.metrolist.android.MainActivity
 import com.metrolist.android.R
+import com.metrolist.android.local.PublicMusicExporter
 import com.metrolist.innertubex.extraction.ContentHints
 import com.metrolist.innertubex.extraction.StreamResolveException
 import com.metrolist.innertubex.sabr.SabrProtocolException
@@ -278,11 +279,13 @@ class SongDownloadManager(
                     publishProgress(task)
                     showAggregateNotification()
                 }
+                var downloadedResource: PlaybackResource? = null
                 if (!downloadFromCache(song, task.control, onProgress)) {
                     downloadWithResourceRefresh(
                         resolve = { refresh -> withAudioDownloadControl(task.control) { resolve(song, refresh) } },
                         isCancelled = { task.control.isCancelled },
                     ) { resource ->
+                        downloadedResource = resource
                         try {
                             audioCacheManager.downloadSong(
                                 song = song,
@@ -305,6 +308,14 @@ class SongDownloadManager(
                             throw error
                         }
                     }
+                }
+                if (!task.control.isCancelled) {
+                    val cachedResource = audioCacheManager.getCachedPlaybackResource(song, touch = false)
+                    PublicMusicExporter.exportDownloadedSong(
+                        context = context,
+                        song = song,
+                        resource = cachedResource ?: downloadedResource,
+                    )
                 }
                 synchronized(queueLock) {
                     if (!task.control.isCancelled) {
