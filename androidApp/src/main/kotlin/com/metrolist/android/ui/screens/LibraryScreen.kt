@@ -6,14 +6,12 @@
 
 package com.metrolist.android.ui.screens
 
-import android.Manifest
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.os.Build
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
@@ -44,6 +42,7 @@ import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuGroup
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedAssistChip
@@ -66,6 +65,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -89,7 +89,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.metrolist.android.LocalMiniPlayerBottomInset
 import com.metrolist.android.extensions.isInternetConnected
@@ -223,27 +222,48 @@ fun LibraryScreen(
     val context = LocalContext.current
     val database: MusicDatabase = koinInject()
     val scope = rememberCoroutineScope()
-    val audioPermission =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            Manifest.permission.READ_MEDIA_AUDIO
-        } else {
-            Manifest.permission.READ_EXTERNAL_STORAGE
-        }
+    var savedFolderUri by remember { mutableStateOf(LocalMediaScanner.getSavedFolderUri(context)) }
     var isScanningLocal by remember { mutableStateOf(false) }
+    var scanProcessed by remember { mutableIntStateOf(0) }
+    var scanTotal by remember { mutableIntStateOf(0) }
+    var showLocalFolderMenu by remember { mutableStateOf(false) }
 
-    fun runLocalScan() {
+    fun runFolderScan(treeUri: Uri) {
         if (isScanningLocal) return
         isScanningLocal = true
+        scanProcessed = 0
+        scanTotal = 0
         scope.launch {
             try {
-                val result = LocalMediaScanner.scanAndSave(context, database)
-                Toast.makeText(
-                    context,
-                    "Scanned ${result.totalFound} local tracks (${result.addedOrUpdated} updated)",
-                    Toast.LENGTH_SHORT,
-                ).show()
+                val result =
+                    LocalMediaScanner.scanFolderAndSave(
+                        context = context,
+                        database = database,
+                        treeUri = treeUri,
+                        onProgress = { processed, total ->
+                            scanProcessed = processed
+                            scanTotal = total
+                        },
+                    )
+                val summary =
+                    if (result.skippedFiles > 0) {
+                        "Scanned ${result.totalFound} tracks (${result.addedOrUpdated} updated, ${result.skippedFiles} skipped)"
+                    } else {
+                        "Scanned ${result.totalFound} tracks (${result.addedOrUpdated} updated)"
+                    }
+                Toast.makeText(context, summary, Toast.LENGTH_SHORT).show()
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: LocalMediaScanner.FolderAccessException) {
+                if (!LocalMediaScanner.hasPersistedTreePermission(context, treeUri)) {
+                    LocalMediaScanner.saveFolderUri(context, null)
+                    savedFolderUri = null
+                }
+                Toast.makeText(context, e.message ?: "Unable to access selected folder", Toast.LENGTH_LONG).show()
+            } catch (_: SecurityException) {
+                LocalMediaScanner.saveFolderUri(context, null)
+                savedFolderUri = null
+                Toast.makeText(context, "Folder permission was denied or revoked", Toast.LENGTH_LONG).show()
             } catch (_: Exception) {
                 Toast.makeText(context, errorOccurredText, Toast.LENGTH_SHORT).show()
             } finally {
@@ -252,14 +272,40 @@ fun LibraryScreen(
         }
     }
 
-    val audioPermissionLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) {
-                runLocalScan()
-            } else {
-                Toast.makeText(context, "Audio permission is required to scan local music", Toast.LENGTH_SHORT).show()
+    val openDocumentTreeLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+                val previousUri = savedFolderUri
+                if (previousUri != null && previousUri != uri) {
+                    runCatching {
+                        context.contentResolver.releasePersistableUriPermission(
+                            previousUri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                    }
+                }
+                LocalMediaScanner.saveFolderUri(context, uri)
+                savedFolderUri = uri
+                runFolderScan(uri)
+            } catch (_: SecurityException) {
+                Toast.makeText(context, "Failed to persist folder permission", Toast.LENGTH_LONG).show()
+            } catch (_: Exception) {
+                Toast.makeText(context, "Unable to open selected folder", Toast.LENGTH_LONG).show()
             }
         }
+
+    fun launchFolderPicker(initialUri: Uri?) {
+        try {
+            openDocumentTreeLauncher.launch(initialUri)
+        } catch (_: Exception) {
+            Toast.makeText(context, "No folder picker available on this device", Toast.LENGTH_SHORT).show()
+        }
+    }
     var searchQuery by remember { mutableStateOf("") }
     val libraryGridState = rememberLazyGridState()
     val activeLibraryGridState = rememberLibrarySearchScrollState(searchQuery, libraryGridState)
@@ -888,26 +934,67 @@ fun LibraryScreen(
         }
 
         if (selectedFilter != LibraryFilter.PODCASTS) {
-            ElevatedAssistChip(
-                onClick = {
-                    if (onScanLocalMusic != null) {
-                        onScanLocalMusic()
-                    } else if (
-                        ContextCompat.checkSelfPermission(context, audioPermission) ==
-                        PackageManager.PERMISSION_GRANTED
-                    ) {
-                        runLocalScan()
-                    } else {
-                        audioPermissionLauncher.launch(audioPermission)
-                    }
-                },
-                enabled = !isScanningLocal,
-                label = { Text(if (isScanningLocal) "Scanning…" else "Scan local music") },
+            Box(
                 modifier =
                     Modifier
                         .align(Alignment.BottomStart)
                         .padding(start = 16.dp, bottom = floatingActionsBottomInset.value + 16.dp),
-            )
+            ) {
+                val activeFolderUri = savedFolderUri
+                val chipLabel =
+                    when {
+                        isScanningLocal && scanTotal > 0 -> "Scanning $scanProcessed/$scanTotal…"
+                        isScanningLocal -> "Scanning folder…"
+                        activeFolderUri == null -> "Import local folder"
+                        else -> "Local music"
+                    }
+                ElevatedAssistChip(
+                    onClick = {
+                        if (onScanLocalMusic != null) {
+                            onScanLocalMusic()
+                        } else if (activeFolderUri == null) {
+                            launchFolderPicker(null)
+                        } else {
+                            showLocalFolderMenu = true
+                        }
+                    },
+                    enabled = !isScanningLocal,
+                    label = { Text(chipLabel) },
+                )
+                DropdownMenu(
+                    expanded = showLocalFolderMenu && !isScanningLocal,
+                    onDismissRequest = { showLocalFolderMenu = false },
+                ) {
+                    val folderName =
+                        remember(activeFolderUri) {
+                            activeFolderUri?.let { LocalMediaScanner.getFolderDisplayName(context, it) }
+                        }
+                    DropdownMenuItem(
+                        text = {
+                            Text(if (folderName != null) "Refresh \"$folderName\"" else "Refresh folder")
+                        },
+                        onClick = {
+                            showLocalFolderMenu = false
+                            val targetUri = savedFolderUri
+                            if (targetUri != null && LocalMediaScanner.hasPersistedTreePermission(context, targetUri)) {
+                                runFolderScan(targetUri)
+                            } else {
+                                LocalMediaScanner.saveFolderUri(context, null)
+                                savedFolderUri = null
+                                Toast.makeText(context, "Folder access expired. Please reselect.", Toast.LENGTH_SHORT).show()
+                                launchFolderPicker(null)
+                            }
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Change folder") },
+                        onClick = {
+                            showLocalFolderMenu = false
+                            launchFolderPicker(savedFolderUri)
+                        },
+                    )
+                }
+            }
         }
 
         ScrollingAddButton(
