@@ -93,7 +93,7 @@ private fun autoPlaylistIconStyle(iconIdentifier: String?): Triple<ImageVector, 
 
         AUTO_PLAYLIST_ICON_UPLOADED -> {
             Triple(
-                MetrolistIcons.Outlined.Backup,
+                MetrolistIcons.Outlined.LibraryMusic,
                 colorScheme.onTertiaryContainer,
                 colorScheme.tertiaryContainer,
             )

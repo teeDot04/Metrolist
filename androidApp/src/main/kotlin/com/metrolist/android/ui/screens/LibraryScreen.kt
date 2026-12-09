@@ -65,7 +65,6 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -223,53 +222,28 @@ fun LibraryScreen(
     val database: MusicDatabase = koinInject()
     val scope = rememberCoroutineScope()
     var savedFolderUri by remember { mutableStateOf(LocalMediaScanner.getSavedFolderUri(context)) }
-    var isScanningLocal by remember { mutableStateOf(false) }
-    var scanProcessed by remember { mutableIntStateOf(0) }
-    var scanTotal by remember { mutableIntStateOf(0) }
+    val scanProgress by LocalMediaScanner.scanProgress.collectAsStateWithLifecycle()
+    val isScanningLocal = scanProgress.isScanning
+    var lastHandledScanEventId by rememberSaveable { mutableLongStateOf(scanProgress.eventId) }
     var showLocalFolderMenu by remember { mutableStateOf(false) }
 
-    fun runFolderScan(treeUri: Uri) {
-        if (isScanningLocal) return
-        isScanningLocal = true
-        scanProcessed = 0
-        scanTotal = 0
-        scope.launch {
-            try {
-                val result =
-                    LocalMediaScanner.scanFolderAndSave(
-                        context = context,
-                        database = database,
-                        treeUri = treeUri,
-                        onProgress = { processed, total ->
-                            scanProcessed = processed
-                            scanTotal = total
-                        },
-                    )
-                val summary =
-                    if (result.skippedFiles > 0) {
-                        "Scanned ${result.totalFound} tracks (${result.addedOrUpdated} updated, ${result.skippedFiles} skipped)"
-                    } else {
-                        "Scanned ${result.totalFound} tracks (${result.addedOrUpdated} updated)"
-                    }
-                Toast.makeText(context, summary, Toast.LENGTH_SHORT).show()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: LocalMediaScanner.FolderAccessException) {
-                if (!LocalMediaScanner.hasPersistedTreePermission(context, treeUri)) {
-                    LocalMediaScanner.saveFolderUri(context, null)
-                    savedFolderUri = null
-                }
-                Toast.makeText(context, e.message ?: "Unable to access selected folder", Toast.LENGTH_LONG).show()
-            } catch (_: SecurityException) {
-                LocalMediaScanner.saveFolderUri(context, null)
-                savedFolderUri = null
-                Toast.makeText(context, "Folder permission was denied or revoked", Toast.LENGTH_LONG).show()
-            } catch (_: Exception) {
-                Toast.makeText(context, errorOccurredText, Toast.LENGTH_SHORT).show()
-            } finally {
-                isScanningLocal = false
+    LaunchedEffect(scanProgress.eventId) {
+        if (scanProgress.eventId > lastHandledScanEventId) {
+            lastHandledScanEventId = scanProgress.eventId
+            savedFolderUri = LocalMediaScanner.getSavedFolderUri(context)
+            val message = scanProgress.message
+            if (!message.isNullOrBlank()) {
+                Toast.makeText(
+                    context,
+                    message,
+                    if (scanProgress.isError) Toast.LENGTH_LONG else Toast.LENGTH_SHORT,
+                ).show()
             }
         }
+    }
+
+    fun runFolderScan(treeUri: Uri) {
+        LocalMediaScanner.startFolderScan(context, database, treeUri)
     }
 
     val openDocumentTreeLauncher =
@@ -943,7 +917,7 @@ fun LibraryScreen(
                 val activeFolderUri = savedFolderUri
                 val chipLabel =
                     when {
-                        isScanningLocal && scanTotal > 0 -> "Scanning $scanProcessed/$scanTotal…"
+                        isScanningLocal && scanProgress.total > 0 -> "Scanning ${scanProgress.processed}/${scanProgress.total}…"
                         isScanningLocal -> "Scanning folder…"
                         activeFolderUri == null -> "Import local folder"
                         else -> "Local music"

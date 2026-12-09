@@ -46,7 +46,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -104,7 +103,6 @@ import com.metrolist.shared.db.entities.CachedAudioEntity
 import com.metrolist.shared.db.entities.KIND_CACHE
 import com.metrolist.shared.db.entities.KIND_DOWNLOAD
 import com.metrolist.shared.db.entities.toSongItem
-import com.metrolist.shared.db.refreshUploadedSongs
 import com.metrolist.shared.db.synchronizeUploadedSongs
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.back
@@ -132,11 +130,8 @@ import com.metrolist.shared.generated.resources.stored_remove_all_downloads_titl
 import com.metrolist.shared.generated.resources.stored_remove_all_message
 import com.metrolist.shared.generated.resources.stored_remove_selected_message
 import com.metrolist.shared.generated.resources.stored_remove_selected_title
-import com.metrolist.shared.generated.resources.upload
 import com.metrolist.shared.generated.resources.upload_failed
-import com.metrolist.shared.generated.resources.uploaded_playlist_name
 import com.metrolist.shared.generated.resources.uploaded_song_to_youtube_music
-import com.metrolist.shared.generated.resources.uploading
 import com.metrolist.shared.model.BuiltinPlaylist
 import com.metrolist.shared.model.CollectionMeta
 import com.metrolist.shared.model.CollectionSort
@@ -242,7 +237,7 @@ fun AutoPlaylistScreen(
             "downloaded" to stringResource(Res.string.filter_downloaded),
             "top100" to stringResource(Res.string.my_top_100),
             "cached" to stringResource(Res.string.cached_playlist),
-            "uploaded" to stringResource(Res.string.uploaded_playlist_name),
+            "uploaded" to "Local music",
             "podcasts" to stringResource(Res.string.podcasts),
             "SE" to stringResource(Res.string.episodes_for_later),
         )
@@ -253,7 +248,6 @@ fun AutoPlaylistScreen(
     var songs by remember { mutableStateOf<List<SongItem>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var pendingUploads by remember { mutableIntStateOf(0) }
-    val isUploading = pendingUploads > 0
     val uploadQueue = remember { Mutex() }
     var showClearConfirmation by remember { mutableStateOf(false) }
     var showCollectionMenu by remember { mutableStateOf(false) }
@@ -508,16 +502,9 @@ fun AutoPlaylistScreen(
         selection.retain(songs.map { it.id })
     }
 
-    suspend fun loadUploadedSongs() {
-        try {
-            database.refreshUploadedSongs(GlobalYouTubeRepository.instance)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            Toast.makeText(context, getString(Res.string.upload_failed), Toast.LENGTH_LONG).show()
-        }
-    }
+    suspend fun loadUploadedSongs() = Unit
 
+    @Suppress("UNUSED_VARIABLE")
     val uploadLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
             pendingUploads += uris.size
@@ -747,7 +734,6 @@ fun AutoPlaylistScreen(
 
     var userRefreshing by remember { mutableStateOf(false) }
     val pullToRefreshState = rememberPullToRefreshState()
-    val uploadingDescription = stringResource(Res.string.uploading)
 
     Scaffold(
         contentWindowInsets = WindowInsets(0),
@@ -780,15 +766,6 @@ fun AutoPlaylistScreen(
 
                                 "downloaded", "cached" -> ({ showClearConfirmation = true })
 
-                                "uploaded" -> (
-                                    {
-                                        uploadLauncher.launchSafely(
-                                            context,
-                                            arrayOf("audio/*", "application/ogg", "application/octet-stream"),
-                                        )
-                                    }
-                                )
-
                                 else -> null
                             }
                         if (currentType != "liked") {
@@ -806,29 +783,18 @@ fun AutoPlaylistScreen(
                                 onClick = action,
                                 shapes = IconButtonDefaults.shapes(),
                             ) {
-                                if (currentType == "uploaded" && isUploading) {
-                                    LoadingIndicator(
-                                        modifier =
-                                            Modifier
-                                                .size(24.dp)
-                                                .semantics { contentDescription = uploadingDescription },
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector =
-                                            when (currentType) {
-                                                "downloaded", "cached" -> MetrolistIcons.Outlined.Delete
-                                                "uploaded" -> MetrolistIcons.Outlined.CloudUpload
-                                                else -> MetrolistIcons.Default.MoreVert
-                                            },
-                                        contentDescription =
-                                            when (currentType) {
-                                                "downloaded", "cached" -> stringResource(Res.string.stored_clear_collection)
-                                                "uploaded" -> stringResource(Res.string.upload)
-                                                else -> stringResource(Res.string.more_actions)
-                                            },
-                                    )
-                                }
+                                Icon(
+                                    imageVector =
+                                        when (currentType) {
+                                            "downloaded", "cached" -> MetrolistIcons.Outlined.Delete
+                                            else -> MetrolistIcons.Default.MoreVert
+                                        },
+                                    contentDescription =
+                                        when (currentType) {
+                                            "downloaded", "cached" -> stringResource(Res.string.stored_clear_collection)
+                                            else -> stringResource(Res.string.more_actions)
+                                        },
+                                )
                             }
                         }
                     },

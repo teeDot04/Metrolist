@@ -15,9 +15,17 @@ import com.metrolist.shared.db.entities.ArtistEntity
 import com.metrolist.shared.db.entities.SongArtistMap
 import com.metrolist.shared.db.entities.SongEntity
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
@@ -31,6 +39,27 @@ object LocalMediaScanner {
     private const val LOCAL_ARTIST_PREFIX = "local_artist_"
     private const val LOCAL_ALBUM_PREFIX = "local_album_"
     private const val BATCH_SIZE = 20
+
+    private val scannerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scanLock = Any()
+    private var activeScanJob: Job? = null
+
+    private val ARTIST_PAREN_FEAT_REGEX =
+        Regex("""\s*\(\s*(?:feat\.?|ft\.?)\s+([^)]+)\)""", RegexOption.IGNORE_CASE)
+    private val ARTIST_SPLIT_REGEX =
+        Regex("""\s*(?:,|;|&|\bfeat\.?|\bft\.?)\s*""", RegexOption.IGNORE_CASE)
+
+    data class ScanProgress(
+        val isScanning: Boolean = false,
+        val processed: Int = 0,
+        val total: Int = 0,
+        val eventId: Long = 0L,
+        val message: String? = null,
+        val isError: Boolean = false,
+    )
+
+    private val _scanProgress = MutableStateFlow(ScanProgress())
+    val scanProgress: StateFlow<ScanProgress> = _scanProgress.asStateFlow()
 
     private const val PREFS_NAME = "metrolist_local_media"
     private const val KEY_SAVED_FOLDER_URI = "saved_folder_uri"
@@ -137,6 +166,109 @@ object LocalMediaScanner {
             } ?: treeDocId.substringAfterLast(':').substringAfterLast('/').takeIf { it.isNotBlank() }
         }.getOrNull()
 
+    fun startFolderScan(
+        context: Context,
+        database: MusicDatabase,
+        treeUri: Uri,
+    ) {
+        val appContext = context.applicationContext
+        synchronized(scanLock) {
+            if (activeScanJob?.isActive == true) return
+            _scanProgress.update { current ->
+                ScanProgress(
+                    isScanning = true,
+                    processed = 0,
+                    total = 0,
+                    eventId = current.eventId,
+                    message = null,
+                    isError = false,
+                )
+            }
+            activeScanJob =
+                scannerScope.launch {
+                    try {
+                        val result =
+                            scanFolderAndSave(
+                                context = appContext,
+                                database = database,
+                                treeUri = treeUri,
+                                onProgress = { processed, total ->
+                                    _scanProgress.update { current ->
+                                        current.copy(
+                                            isScanning = true,
+                                            processed = processed,
+                                            total = total,
+                                        )
+                                    }
+                                },
+                            )
+                        val summary =
+                            if (result.skippedFiles > 0) {
+                                "Scanned ${result.totalFound} tracks (${result.addedOrUpdated} updated, ${result.skippedFiles} skipped)"
+                            } else {
+                                "Scanned ${result.totalFound} tracks (${result.addedOrUpdated} updated)"
+                            }
+                        _scanProgress.update { current ->
+                            ScanProgress(
+                                isScanning = false,
+                                processed = result.totalFound,
+                                total = result.totalFound,
+                                eventId = current.eventId + 1L,
+                                message = summary,
+                                isError = false,
+                            )
+                        }
+                    } catch (e: CancellationException) {
+                        _scanProgress.update { current ->
+                            current.copy(isScanning = false)
+                        }
+                        throw e
+                    } catch (e: FolderAccessException) {
+                        if (!hasPersistedTreePermission(appContext, treeUri)) {
+                            saveFolderUri(appContext, null)
+                        }
+                        _scanProgress.update { current ->
+                            ScanProgress(
+                                isScanning = false,
+                                processed = current.processed,
+                                total = current.total,
+                                eventId = current.eventId + 1L,
+                                message = e.message ?: "Unable to access selected folder",
+                                isError = true,
+                            )
+                        }
+                    } catch (_: SecurityException) {
+                        saveFolderUri(appContext, null)
+                        _scanProgress.update { current ->
+                            ScanProgress(
+                                isScanning = false,
+                                processed = current.processed,
+                                total = current.total,
+                                eventId = current.eventId + 1L,
+                                message = "Folder permission was denied or revoked",
+                                isError = true,
+                            )
+                        }
+                    } catch (e: Exception) {
+                        _scanProgress.update { current ->
+                            ScanProgress(
+                                isScanning = false,
+                                processed = current.processed,
+                                total = current.total,
+                                eventId = current.eventId + 1L,
+                                message = e.message?.takeIf { it.isNotBlank() } ?: "Failed to scan local music folder",
+                                isError = true,
+                            )
+                        }
+                    } finally {
+                        synchronized(scanLock) {
+                            activeScanJob = null
+                        }
+                    }
+                }
+        }
+    }
+
     suspend fun scanFolderAndSave(
         context: Context,
         database: MusicDatabase,
@@ -180,30 +312,36 @@ object LocalMediaScanner {
                 }
 
                 if (extractedTracks.isNotEmpty()) {
-                    val artistIds = extractedTracks.map { it.artistId }.distinct()
+                    val artistIds = extractedTracks.flatMap { track -> track.artists.map { it.id } }.distinct()
                     val albumIds = extractedTracks.map { it.albumId }.distinct()
-                    val existingArtists = dao.artistEntitiesByIds(artistIds).associateBy { it.id }
+                    val existingArtists =
+                        artistIds
+                            .chunked(BATCH_SIZE)
+                            .flatMap { dao.artistEntitiesByIds(it) }
+                            .associateBy { it.id }
                     val existingAlbums = dao.albumEntitiesByIds(albumIds).associateBy { it.id }
 
                     val batchArtists = LinkedHashMap<String, ArtistEntity>()
                     val batchAlbums = LinkedHashMap<String, AlbumEntity>()
                     val batchSongs = ArrayList<SongEntity>(extractedTracks.size)
-                    val batchSongArtists = ArrayList<SongArtistMap>(extractedTracks.size)
+                    val batchSongArtists = ArrayList<SongArtistMap>(extractedTracks.size * 2)
 
                     for (track in extractedTracks) {
-                        val existingArtist = existingArtists[track.artistId]
-                        if (track.artistId !in batchArtists) {
-                            batchArtists[track.artistId] =
-                                ArtistEntity(
-                                    id = track.artistId,
-                                    name = track.artistName,
-                                    thumbnailUrl = existingArtist?.thumbnailUrl ?: track.thumbnailUrl,
-                                    channelId = existingArtist?.channelId,
-                                    lastUpdateTime = now,
-                                    bookmarkedAt = existingArtist?.bookmarkedAt,
-                                    isLocal = true,
-                                    isPodcastChannel = false,
-                                )
+                        for (artist in track.artists) {
+                            val existingArtist = existingArtists[artist.id]
+                            if (artist.id !in batchArtists) {
+                                batchArtists[artist.id] =
+                                    ArtistEntity(
+                                        id = artist.id,
+                                        name = artist.name,
+                                        thumbnailUrl = existingArtist?.thumbnailUrl ?: track.thumbnailUrl,
+                                        channelId = existingArtist?.channelId,
+                                        lastUpdateTime = now,
+                                        bookmarkedAt = existingArtist?.bookmarkedAt,
+                                        isLocal = true,
+                                        isPodcastChannel = false,
+                                    )
+                            }
                         }
 
                         val acc =
@@ -234,7 +372,7 @@ object LocalMediaScanner {
                                 lastUpdateTime = now,
                                 bookmarkedAt = existingAlbum?.bookmarkedAt,
                                 likedDate = existingAlbum?.likedDate,
-                                inLibrary = existingAlbum?.inLibrary ?: now,
+                                inLibrary = if (existingAlbum?.bookmarkedAt != null) existingAlbum.inLibrary else null,
                                 isLocal = true,
                                 isUploaded = false,
                                 description = existingAlbum?.description,
@@ -248,7 +386,7 @@ object LocalMediaScanner {
                                 id = track.songId,
                                 title = track.title,
                                 customTitle = existingSong?.customTitle,
-                                customArtist = existingSong?.customArtist ?: track.artistName,
+                                customArtist = existingSong?.customArtist ?: track.displayArtist,
                                 duration = track.durationSeconds,
                                 thumbnailUrl = existingSong?.thumbnailUrl ?: track.thumbnailUrl,
                                 albumId = track.albumId,
@@ -268,7 +406,7 @@ object LocalMediaScanner {
                                 lyricsOffset = existingSong?.lyricsOffset ?: 0,
                                 romanizeLyrics = existingSong?.romanizeLyrics ?: true,
                                 isDownloaded = existingSong?.isDownloaded ?: false,
-                                isUploaded = existingSong?.isUploaded ?: false,
+                                isUploaded = true,
                                 isVideo = false,
                                 isEpisode = false,
                                 playbackPosition = existingSong?.playbackPosition,
@@ -282,12 +420,14 @@ object LocalMediaScanner {
                             addedOrUpdated++
                         }
 
-                        batchSongArtists +=
-                            SongArtistMap(
-                                songId = track.songId,
-                                artistId = track.artistId,
-                                position = 0,
-                            )
+                        track.artists.forEachIndexed { position, artist ->
+                            batchSongArtists +=
+                                SongArtistMap(
+                                    songId = track.songId,
+                                    artistId = artist.id,
+                                    position = position,
+                                )
+                        }
                     }
 
                     // Upsert parent entities before SongArtistMap to satisfy foreign key constraints.
@@ -306,8 +446,8 @@ object LocalMediaScanner {
                     .filter { existing ->
                         existing.id.startsWith("$LOCAL_ID_PREFIX$DOC_URI_PREFIX") &&
                             existing.id !in scannedIds &&
-                            existing.inLibrary != null
-                    }.map { it.copy(inLibrary = null, isUnavailable = true) }
+                            (existing.inLibrary != null || existing.isUploaded)
+                    }.map { it.copy(inLibrary = null, isUploaded = false, isUnavailable = true) }
 
             for (removedBatch in removedSongs.chunked(BATCH_SIZE)) {
                 currentCoroutineContext().ensureActive()
@@ -459,11 +599,21 @@ object LocalMediaScanner {
                     .extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
                     ?.trim()
                     ?.takeIf { it.isNotEmpty() }
-                    ?: retriever
-                        .extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
-                        ?.trim()
-                        ?.takeIf { it.isNotEmpty() }
-            val artistName = rawArtist ?: "Unknown Artist"
+            val rawAlbumArtist =
+                retriever
+                    .extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+
+            val artistNames = splitArtists(rawArtist ?: rawAlbumArtist)
+            val artists =
+                artistNames.map { name ->
+                    ExtractedArtist(
+                        id = "$LOCAL_ARTIST_PREFIX${stableHash(name.lowercase())}",
+                        name = name,
+                    )
+                }
+            val displayArtist = rawArtist ?: artists.joinToString(", ") { it.name }
 
             val rawAlbum =
                 retriever
@@ -471,6 +621,7 @@ object LocalMediaScanner {
                     ?.trim()
                     ?.takeIf { it.isNotEmpty() }
             val albumName = rawAlbum ?: file.parentFolderName.ifBlank { "Local Music" }
+            val albumArtistKey = (rawAlbumArtist ?: artists.first().name).lowercase()
 
             val durationMs =
                 retriever
@@ -486,8 +637,7 @@ object LocalMediaScanner {
                     ?.toIntOrNull()
 
             val songId = encodeDocumentSongId(file.uri)
-            val artistId = "$LOCAL_ARTIST_PREFIX${stableHash(artistName.lowercase())}"
-            val albumId = "$LOCAL_ALBUM_PREFIX${stableHash("${albumName.lowercase()}::${artistName.lowercase()}")}"
+            val albumId = "$LOCAL_ALBUM_PREFIX${stableHash("${albumName.lowercase()}::$albumArtistKey")}"
             val thumbnailUrl =
                 cacheAlbumArtIfAvailable(context, albumId) {
                     runCatching { retriever.embeddedPicture }.getOrNull()
@@ -496,8 +646,8 @@ object LocalMediaScanner {
             ExtractedTrack(
                 songId = songId,
                 title = title,
-                artistId = artistId,
-                artistName = artistName,
+                artists = artists,
+                displayArtist = displayArtist,
                 albumId = albumId,
                 albumName = albumName,
                 durationSeconds = durationSeconds,
@@ -511,6 +661,18 @@ object LocalMediaScanner {
         } finally {
             runCatching { retriever.release() }
         }
+    }
+
+    private fun splitArtists(rawArtist: String?): List<String> {
+        val cleaned = rawArtist?.trim()?.takeIf { it.isNotEmpty() } ?: return listOf("Unknown Artist")
+        val normalized = ARTIST_PAREN_FEAT_REGEX.replace(cleaned) { match -> ", ${match.groupValues[1]}" }
+        val parts =
+            ARTIST_SPLIT_REGEX
+                .split(normalized)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinctBy { it.lowercase() }
+        return parts.ifEmpty { listOf("Unknown Artist") }
     }
 
     private fun cacheAlbumArtIfAvailable(
@@ -550,11 +712,16 @@ object LocalMediaScanner {
         val parentFolderName: String,
     )
 
+    private data class ExtractedArtist(
+        val id: String,
+        val name: String,
+    )
+
     private data class ExtractedTrack(
         val songId: String,
         val title: String,
-        val artistId: String,
-        val artistName: String,
+        val artists: List<ExtractedArtist>,
+        val displayArtist: String,
         val albumId: String,
         val albumName: String,
         val durationSeconds: Int,

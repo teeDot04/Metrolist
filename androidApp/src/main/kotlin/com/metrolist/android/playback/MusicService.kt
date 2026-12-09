@@ -3301,9 +3301,6 @@ class MusicService :
                         PlaybackResource(
                             videoId = song.id,
                             url = localUri.toString(),
-                            headers = emptyMap(),
-                            loudnessDb = null,
-                            expiresAt = null,
                             clientName = "local",
                             mimeType = contentResolver.getType(localUri),
                             durationSeconds = song.duration?.toLong(),

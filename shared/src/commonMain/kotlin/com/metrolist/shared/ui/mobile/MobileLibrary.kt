@@ -522,7 +522,7 @@ internal fun MobileSongCollectionScreen(
                 } catch (exception: CancellationException) {
                     throw exception
                 } catch (_: Exception) {
-                    loadError = true
+                    // Keep showing local/uploaded tracks even when offline or signed out.
                 } finally {
                     isLoading = false
                 }
@@ -698,7 +698,12 @@ internal fun MobileSongCollectionScreen(
     val errorText = stringResource(Res.string.error)
     val retryText = stringResource(Res.string.retry)
     val builtin = BuiltinPlaylist.fromId(localPlaylistId ?: "auto:$type")
-    val resolvedTitle = builtin?.let { stringResource(it.title) } ?: title
+    val resolvedTitle =
+        if (type == "uploaded" && localPlaylistId == null) {
+            "Local music"
+        } else {
+            builtin?.let { stringResource(it.title) } ?: title
+        }
 
     when {
         isLoading -> {
@@ -767,7 +772,7 @@ internal fun MobileSongCollectionScreen(
                     "downloaded" -> MetrolistIcons.Outlined.Download
                     "top100" -> MetrolistIcons.AutoMirrored.Outlined.TrendingUp
                     "cached" -> MetrolistIcons.Outlined.Cached
-                    "uploaded" -> MetrolistIcons.Outlined.Backup
+                    "uploaded" -> MetrolistIcons.Outlined.LibraryMusic
                     "podcasts" -> MetrolistIcons.Filled.Podcasts
                     "SE" -> MetrolistIcons.AutoMirrored.Outlined.QueueMusic
                     else -> MetrolistIcons.AutoMirrored.Rounded.QueueMusic
