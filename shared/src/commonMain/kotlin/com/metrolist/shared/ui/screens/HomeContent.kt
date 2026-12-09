@@ -111,7 +111,6 @@ import com.metrolist.shared.ui.components.SpeedDialGrid
 import com.metrolist.shared.ui.components.VideoShelf
 import com.metrolist.shared.ui.components.YTGridItem
 import com.metrolist.shared.ui.components.YTListItem
-import com.metrolist.shared.ui.components.ChevronRightIcon
 import com.metrolist.shared.ui.components.carouselArtworkShape
 import com.metrolist.shared.ui.components.rememberItemPlayback
 import com.metrolist.shared.ui.navigation.AdaptiveWidthBreakpoint
@@ -724,7 +723,7 @@ private fun HomeShelfHeader(
             Spacer(Modifier.weight(1f))
             if (navClick != null) {
                 IconButton(onClick = navClick, modifier = Modifier.size(36.dp)) {
-                    ChevronRightIcon(contentDescription = stringResource(Res.string.see_all))
+                    Icon(imageVector = MetrolistIcons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = stringResource(Res.string.see_all))
                 }
             }
         }
