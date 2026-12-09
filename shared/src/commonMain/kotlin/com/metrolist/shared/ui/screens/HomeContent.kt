@@ -519,7 +519,7 @@ fun LazyListScope.renderHomeShelves(
                     }
                 }
             }
-            return@forEach
+            return@forEachIndexed
         }
         item(key = shelf.key, contentType = shelf.style) {
             Box(
