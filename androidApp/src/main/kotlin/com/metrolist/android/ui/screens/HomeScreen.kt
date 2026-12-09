@@ -1178,7 +1178,7 @@ private fun formatLocalSongSubtitle(song: SongItem): String {
                 .joinToString(", ")
                 .takeIf { it.isNotEmpty() }
     val albumLabel = song.album?.name?.trim()?.takeIf { it.isNotEmpty() }
-    val durationLabel = formatDurationSeconds(song.duration)
+    val durationLabel = formatDurationSeconds(song.duration?.toInt())
     return listOfNotNull(artistLabel, albumLabel, durationLabel).joinToString(" • ")
 }
 
