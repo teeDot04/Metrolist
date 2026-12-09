@@ -321,6 +321,44 @@ interface SongDao {
     @Query("SELECT * FROM song WHERE id LIKE 'local_%'")
     suspend fun getLocalSongEntities(): List<SongEntity>
 
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM song
+        WHERE id LIKE 'local_%'
+          AND inLibrary IS NOT NULL
+          AND isUnavailable = 0
+        ORDER BY inLibrary DESC, rowId DESC
+        LIMIT :limit
+        """,
+    )
+    fun localSongsRecentlyAdded(limit: Int = 100): Flow<List<Song>>
+
+    @Transaction
+    @Query(
+        """
+        SELECT song.*
+        FROM song
+        LEFT JOIN (
+            SELECT songId,
+                   COUNT(*) AS playCount,
+                   SUM(CASE WHEN playTimeKnown = 1 THEN playTime ELSE 0 END) AS eventPlayTime
+            FROM event
+            GROUP BY songId
+        ) plays ON plays.songId = song.id
+        WHERE song.id LIKE 'local_%'
+          AND song.inLibrary IS NOT NULL
+          AND song.isUnavailable = 0
+          AND (song.totalPlayTime > 0 OR COALESCE(plays.playCount, 0) > 0)
+        ORDER BY COALESCE(plays.playCount, 0) DESC,
+                 song.totalPlayTime DESC,
+                 COALESCE(plays.eventPlayTime, 0) DESC,
+                 song.rowId DESC
+        LIMIT :limit
+        """,
+    )
+    fun localSongsMostPlayed(limit: Int = 20): Flow<List<Song>>
+
     @Query("SELECT * FROM artist WHERE id IN (:ids)")
     suspend fun artistEntitiesByIds(ids: List<String>): List<ArtistEntity>
 

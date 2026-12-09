@@ -70,6 +70,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -86,6 +87,9 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
@@ -93,7 +97,32 @@ import org.jetbrains.compose.resources.getString
 import kotlin.concurrent.Volatile
 import kotlin.io.encoding.Base64
 import kotlin.random.Random
+import kotlin.time.Clock
 import kotlin.time.TimeSource
+
+enum class HomeFeedMode(
+    val label: String,
+) {
+    BOTH("Both"),
+    OFFLINE("Offline"),
+    ONLINE("Online"),
+    ;
+
+    fun next(): HomeFeedMode =
+        when (this) {
+            BOTH -> OFFLINE
+            OFFLINE -> ONLINE
+            ONLINE -> BOTH
+        }
+}
+
+private data class LocalHomeShelves(
+    val mixTitle: String = timeOfDayMixTitle(),
+    val mixSongs: List<SongItem> = emptyList(),
+    val recentlyAdded: List<SongItem> = emptyList(),
+    val mostPlayed: List<SongItem> = emptyList(),
+    val speedDialLocalSongs: List<SongItem> = emptyList(),
+)
 
 private const val HOME_CHIP_FRESHNESS_MS = 120_000L
 private const val HOME_CHIP_CACHE_SIZE = 6
@@ -255,6 +284,35 @@ class HomeViewModel(
 ) {
     val shelfCache = HomeShelfCache()
 
+    private val _feedMode = MutableStateFlow(HomeFeedMode.BOTH)
+
+    private val localShelvesFlow: Flow<LocalHomeShelves> =
+        combine(
+            database
+                .dao()
+                .localSongsRecentlyAdded(limit = 100)
+                .map { songs -> songs.map { it.toSongItem() } }
+                .distinctUntilChanged(),
+            database
+                .dao()
+                .localSongsMostPlayed(limit = 20)
+                .map { songs -> songs.map { it.toSongItem() } }
+                .distinctUntilChanged(),
+            BlockedContent.version,
+        ) { recentLocals, mostPlayedLocals, _ ->
+            val now = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
+            val blocked = BlockedContent.snapshot()
+            val filteredRecent = BlockedContent.filterSongs(recentLocals, blocked)
+            val filteredMostPlayed = BlockedContent.filterSongs(mostPlayedLocals, blocked)
+            LocalHomeShelves(
+                mixTitle = timeOfDayMixTitle(now),
+                mixSongs = buildTimeOfDayMix(filteredRecent, now),
+                recentlyAdded = filteredRecent.take(20),
+                mostPlayed = filteredMostPlayed,
+                speedDialLocalSongs = filteredRecent.take(24),
+            )
+        }
+
     private val _uiState =
         MutableStateFlow(
             HomeUiState(isLoading = true, isRestoringCache = true, speedDialSurprisePinned = Settings.shared.speedDialSurprisePinned),
@@ -269,16 +327,132 @@ class HomeViewModel(
                     albums.mapTo(mutableSetOf()) { it.album.id }
                 }.distinctUntilChanged(),
             snapshotFlow { Settings.shared.hiddenHomeItemsJson }.map { HomeContentFilter(HiddenHomeItems.all()) },
-        ) { state, savedAlbumIds, homeFilter ->
-            state
-                .copy(
-                    sections = state.sections.withLibraryMusicAlbumsOnly(savedAlbumIds),
-                    chipFeeds =
-                        state.chipFeeds.map {
-                            it.copy(sections = homeFilter.filterSections(it.sections.withLibraryMusicAlbumsOnly(savedAlbumIds)))
-                        },
-                ).withoutHiddenHomeItems(homeFilter)
+            _feedMode,
+            localShelvesFlow,
+        ) { state, savedAlbumIds, homeFilter, feedMode, localShelves ->
+            val filteredState =
+                state
+                    .copy(
+                        sections = state.sections.withLibraryMusicAlbumsOnly(savedAlbumIds),
+                        chipFeeds =
+                            state.chipFeeds.map {
+                                it.copy(sections = homeFilter.filterSections(it.sections.withLibraryMusicAlbumsOnly(savedAlbumIds)))
+                            },
+                    ).withoutHiddenHomeItems(homeFilter)
+
+            val pinnedSpeedDial =
+                filteredState.speedDialItems.filter { it.id in filteredState.speedDialPinnedIds }
+            val onlineSpeedDialRecs =
+                filteredState.speedDialItems.filterNot {
+                    it.id in filteredState.speedDialPinnedIds || it.id.startsWith("local_")
+                }
+            val visibleLocalMix = homeFilter.filterItems(localShelves.mixSongs)
+            val visibleRecentLocal = homeFilter.filterItems(localShelves.recentlyAdded)
+            val visibleMostPlayedLocal = homeFilter.filterItems(localShelves.mostPlayed)
+            val visibleSpeedDialLocals = homeFilter.filterItems(localShelves.speedDialLocalSongs)
+
+            when (feedMode) {
+                HomeFeedMode.OFFLINE -> {
+                    val offlineSpeedDial =
+                        (pinnedSpeedDial + visibleSpeedDialLocals).distinctBy(::canonicalHomeItemId)
+                    filteredState.copy(
+                        feedMode = feedMode,
+                        data = null,
+                        discoverySections = emptyList(),
+                        isRestoringCache = false,
+                        isLoading = false,
+                        isRefreshing = false,
+                        isRevalidating = false,
+                        isContentLoading = false,
+                        isAllContentPending = false,
+                        isLoadingMore = false,
+                        loadMoreError = false,
+                        error = null,
+                        continuation = null,
+                        chipFeeds = emptyList(),
+                        trending = emptyList(),
+                        albumCharts = emptyList(),
+                        quickPicks = emptyList(),
+                        speedDialItems = offlineSpeedDial,
+                        newReleases = emptyList(),
+                        keepListening = emptyList(),
+                        forgottenFavorites = emptyList(),
+                        communityPlaylist = emptyList(),
+                        moodsAndGenres = emptyList(),
+                        recentlyPlayed = emptyList(),
+                        recapPlaylists = emptyList(),
+                        podcasts = emptyList(),
+                        similarRecommendations = emptyList(),
+                        sections = emptyList(),
+                        localMixTitle = localShelves.mixTitle,
+                        localMixSongs = visibleLocalMix,
+                        recentlyAddedLocalSongs = visibleRecentLocal,
+                        mostPlayedLocalSongs = visibleMostPlayedLocal,
+                    )
+                }
+
+                HomeFeedMode.BOTH -> {
+                    val blendedRecommendations =
+                        interleaveSpeedDialCandidates(visibleSpeedDialLocals, onlineSpeedDialRecs)
+                    val blendedSpeedDial =
+                        (pinnedSpeedDial + blendedRecommendations).distinctBy(::canonicalHomeItemId)
+                    val trimmedSections = filteredState.sections.filter(::isHighSignalOnlineSection)
+                    val trimmedData = filteredState.data?.filter(::isHighSignalOnlineSection)
+                    val hasImmediateLocal =
+                        blendedSpeedDial.isNotEmpty() ||
+                            visibleLocalMix.isNotEmpty() ||
+                            visibleRecentLocal.isNotEmpty() ||
+                            visibleMostPlayedLocal.isNotEmpty()
+                    filteredState.copy(
+                        feedMode = feedMode,
+                        isRestoringCache = if (hasImmediateLocal) false else filteredState.isRestoringCache,
+                        isLoading = if (hasImmediateLocal) false else filteredState.isLoading,
+                        data = trimmedData,
+                        sections = trimmedSections,
+                        communityPlaylist = emptyList(),
+                        similarRecommendations = emptyList(),
+                        moodsAndGenres = emptyList(),
+                        chipFeeds =
+                            filteredState.chipFeeds.map { feed ->
+                                feed.copy(sections = feed.sections.filter(::isHighSignalOnlineSection))
+                            },
+                        speedDialItems = blendedSpeedDial,
+                        localMixTitle = localShelves.mixTitle,
+                        localMixSongs = visibleLocalMix,
+                        recentlyAddedLocalSongs = visibleRecentLocal,
+                        mostPlayedLocalSongs = visibleMostPlayedLocal,
+                    )
+                }
+
+                HomeFeedMode.ONLINE -> {
+                    val onlineSpeedDial =
+                        (pinnedSpeedDial + onlineSpeedDialRecs).distinctBy(::canonicalHomeItemId)
+                    val trimmedSections = filteredState.sections.filter(::isHighSignalOnlineSection)
+                    val trimmedData = filteredState.data?.filter(::isHighSignalOnlineSection)
+                    filteredState.copy(
+                        feedMode = feedMode,
+                        data = trimmedData,
+                        sections = trimmedSections,
+                        communityPlaylist = emptyList(),
+                        similarRecommendations = emptyList(),
+                        moodsAndGenres = emptyList(),
+                        chipFeeds =
+                            filteredState.chipFeeds.map { feed ->
+                                feed.copy(sections = feed.sections.filter(::isHighSignalOnlineSection))
+                            },
+                        speedDialItems = onlineSpeedDial,
+                        localMixTitle = localShelves.mixTitle,
+                        localMixSongs = emptyList(),
+                        recentlyAddedLocalSongs = emptyList(),
+                        mostPlayedLocalSongs = emptyList(),
+                    )
+                }
+            }
         }.stateIn(scope, SharingStarted.Eagerly, _uiState.value)
+
+    fun cycleFeedMode() {
+        _feedMode.update { it.next() }
+    }
 
     @Volatile private var cachedAllContent: HomeUiState? = null
 
@@ -1249,6 +1423,7 @@ class HomeViewModel(
     }
 
     fun loadMoreSections() {
+        if (_feedMode.value == HomeFeedMode.OFFLINE) return
         val continuation = _uiState.value.continuation
         if (!paginationInProgress.compareAndSet(false, true)) return
         if (continuation == null) {
@@ -1713,6 +1888,10 @@ class HomeViewModel(
     private fun String.canonicalPlaylistId(): String = removePrefix("VL")
 
     fun refresh(onComplete: () -> Unit) {
+        if (_feedMode.value == HomeFeedMode.OFFLINE) {
+            onComplete()
+            return
+        }
         chipContentCache = emptyMap()
         val selectedChip = _uiState.value.selectedChip?.takeUnless { Settings.shared.hidePodcasts && it.isPodcastChip }
         loadHomeData(
@@ -1722,7 +1901,6 @@ class HomeViewModel(
             onComplete = onComplete,
         )
     }
-
     fun invalidateCacheForLocaleChange() {
         val locale = GlobalYouTube.innerTube.locale
         lastKnownLocaleSignature = "${locale.hl}:${locale.gl}"
@@ -2180,6 +2358,11 @@ class HomeViewModel(
 
     @Serializable
     data class HomeUiState(
+        @Transient val feedMode: HomeFeedMode = HomeFeedMode.BOTH,
+        @Transient val localMixTitle: String = timeOfDayMixTitle(),
+        @Transient val localMixSongs: List<SongItem> = emptyList(),
+        @Transient val recentlyAddedLocalSongs: List<SongItem> = emptyList(),
+        @Transient val mostPlayedLocalSongs: List<SongItem> = emptyList(),
         @Transient val isRestoringCache: Boolean = false,
         val data: List<HomeSection>? = null,
         val discoverySections: List<HomeSection> = emptyList(),
@@ -2221,6 +2404,11 @@ class HomeViewModel(
     ) {
         fun loadedHomeSongs(): List<SongItem> =
             buildList {
+                if (feedMode != HomeFeedMode.ONLINE) {
+                    addAll(localMixSongs)
+                    addAll(recentlyAddedLocalSongs)
+                    addAll(mostPlayedLocalSongs)
+                }
                 addAll(quickPicks)
                 addAll(trending)
                 addAll(keepListening)
@@ -2240,13 +2428,15 @@ class HomeViewModel(
 
         val showLoadingPlaceholder: Boolean
             get() =
-                (isRestoringCache || isLoading || isRefreshing || isContentLoading || isAllContentPending) &&
+                feedMode != HomeFeedMode.OFFLINE &&
+                    (isRestoringCache || isLoading || isRefreshing || isContentLoading || isAllContentPending) &&
                     !hasHomeFeedContent()
 
         fun hasNoHomeContent(): Boolean = !hasHomeFeedContent()
 
         fun hasHomeFeedContent(): Boolean =
-            trending.isNotEmpty() || albumCharts.isNotEmpty() ||
+            localMixSongs.isNotEmpty() || recentlyAddedLocalSongs.isNotEmpty() || mostPlayedLocalSongs.isNotEmpty() ||
+                trending.isNotEmpty() || albumCharts.isNotEmpty() ||
                 data.orEmpty().any { it.items.isNotEmpty() } || discoverySections.any { it.items.isNotEmpty() } ||
                 quickPicks.isNotEmpty() || speedDialItems.isNotEmpty() || newReleases.isNotEmpty() ||
                 keepListening.isNotEmpty() || forgottenFavorites.isNotEmpty() || communityPlaylist.isNotEmpty() ||
@@ -2515,6 +2705,9 @@ internal fun HomeViewModel.HomeUiState.withCurrentHomeLoadState(currentState: Ho
 internal fun HomeViewModel.HomeUiState.withoutBlockedContent(): HomeViewModel.HomeUiState {
     val snapshot = BlockedContent.snapshot()
     return copy(
+        localMixSongs = BlockedContent.filterSongs(localMixSongs, snapshot),
+        recentlyAddedLocalSongs = BlockedContent.filterSongs(recentlyAddedLocalSongs, snapshot),
+        mostPlayedLocalSongs = BlockedContent.filterSongs(mostPlayedLocalSongs, snapshot),
         data = data?.let { BlockedContent.filterSections(it, snapshot) },
         discoverySections = BlockedContent.filterSections(discoverySections, snapshot),
         chips = chips.filterPodcastChips(Settings.shared.hidePodcasts),
@@ -2584,6 +2777,9 @@ private fun List<HomeSection>.withUpdatedSongSections(updated: SongItem): List<H
 
 internal fun HomeViewModel.HomeUiState.withUpdatedSongMetadata(updated: SongItem): HomeViewModel.HomeUiState =
     copy(
+        localMixSongs = localMixSongs.map { it.withUpdatedMetadata(updated) },
+        recentlyAddedLocalSongs = recentlyAddedLocalSongs.map { it.withUpdatedMetadata(updated) },
+        mostPlayedLocalSongs = mostPlayedLocalSongs.map { it.withUpdatedMetadata(updated) },
         data = data?.withUpdatedSongSections(updated),
         discoverySections = discoverySections.withUpdatedSongSections(updated),
         trending = trending.map { it.withUpdatedMetadata(updated) },
@@ -2770,6 +2966,9 @@ internal fun InnerTube.SessionSnapshot.homeCacheSessionKey(): String =
 
 internal fun HomeViewModel.HomeUiState.withoutHiddenHomeItems(filter: HomeContentFilter): HomeViewModel.HomeUiState =
     copy(
+        localMixSongs = filter.filterItems(localMixSongs),
+        recentlyAddedLocalSongs = filter.filterItems(recentlyAddedLocalSongs),
+        mostPlayedLocalSongs = filter.filterItems(mostPlayedLocalSongs),
         data = data?.let(filter::filterSections),
         discoverySections = filter.filterSections(discoverySections),
         trending = filter.filterItems(trending),
@@ -2823,4 +3022,66 @@ private fun preferredQuickPicks(
     return preferred
         .filterNot { canonicalHomeItemId(it) in excludedIds }
         .ifEmpty { fallback.filterNot { canonicalHomeItemId(it) in excludedIds } }
+}
+
+private fun timeOfDayMixTitle(
+    now: LocalDateTime = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()),
+): String =
+    when (now.hour) {
+        in 5..11 -> "Morning mix"
+        in 12..16 -> "Afternoon mix"
+        in 17..21 -> "Evening mix"
+        else -> "Night mix"
+    }
+
+private fun buildTimeOfDayMix(
+    localSongs: List<SongItem>,
+    now: LocalDateTime,
+    limit: Int = 20,
+): List<SongItem> {
+    if (localSongs.isEmpty()) return emptyList()
+    val bucket =
+        when (now.hour) {
+            in 5..11 -> 0L
+            in 12..16 -> 1L
+            in 17..21 -> 2L
+            else -> 3L
+        }
+    val seed = now.date.toEpochDays().toLong() * 10L + bucket
+    return localSongs.shuffled(Random(seed)).take(limit)
+}
+
+private fun interleaveSpeedDialCandidates(
+    localSongs: List<SongItem>,
+    onlineItems: List<YTItem>,
+): List<YTItem> {
+    if (localSongs.isEmpty()) return onlineItems
+    if (onlineItems.isEmpty()) return localSongs
+    val result = ArrayList<YTItem>(localSongs.size + onlineItems.size)
+    val localIter = localSongs.iterator()
+    val onlineIter = onlineItems.iterator()
+    while (localIter.hasNext() || onlineIter.hasNext()) {
+        if (localIter.hasNext()) result += localIter.next()
+        if (onlineIter.hasNext()) result += onlineIter.next()
+    }
+    return result
+}
+
+private fun isHighSignalOnlineSection(section: HomeSection): Boolean {
+    if (section.isQuickPicksSection()) return true
+    val browseId = section.browseId
+    if (browseId?.startsWith("FEmusic_community") == true ||
+        browseId?.startsWith("FEmusic_similar") == true ||
+        browseId?.startsWith("FEmusic_recommended") == true ||
+        browseId?.startsWith("FEmusic_moods_and_genres") == true ||
+        section.isMoodAndGenresSection()
+    ) {
+        return false
+    }
+    val isPlaylistOnlyCarousel =
+        section.items.isNotEmpty() &&
+            section.items.all { it is PlaylistItem } &&
+            browseId?.startsWith("FEmusic_listening_review") != true &&
+            !section.isLibrarySection()
+    return !isPlaylistOnlyCarousel
 }

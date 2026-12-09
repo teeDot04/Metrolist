@@ -14,6 +14,7 @@ import com.metrolist.shared.model.isLibrarySection
 import com.metrolist.shared.model.isPodcast
 import com.metrolist.shared.model.isQuickPicksSection
 import com.metrolist.shared.settings.Settings
+import com.metrolist.shared.viewmodels.HomeFeedMode
 import com.metrolist.shared.viewmodels.HomeViewModel.HomeUiState
 
 internal class HomeShelfTitles(
@@ -150,6 +151,33 @@ object HomeShelfBuilder {
                             speedDialSurprisePinned = state.speedDialSurprisePinned,
                         ),
                     )
+                }
+            }
+
+            if (state.feedMode != HomeFeedMode.ONLINE) {
+                val localShelves =
+                    listOf(
+                        Triple("local_mix", state.localMixTitle, state.localMixSongs),
+                        Triple("local_recently_added", "Recently added", state.recentlyAddedLocalSongs),
+                        Triple("local_most_played", "Most played local", state.mostPlayedLocalSongs),
+                    )
+                for ((shelfKey, shelfTitle, songs) in localShelves) {
+                    val uniqueSongs =
+                        songs
+                            .distinctBy(::canonicalHomeItemId)
+                            .filter { seenItemKeys.add(canonicalHomeItemId(it)) }
+                    if (uniqueSongs.isNotEmpty() && seenShelfTitles.add(shelfTitle.trim().lowercase())) {
+                        add(
+                            HomeShelf(
+                                key = shelfKey,
+                                title = shelfTitle,
+                                items = uniqueSongs,
+                                style = HomeShelfStyle.SONG_GRID,
+                                headerAction = HomeShelfHeaderAction.PLAY_ALL,
+                                rows = 4,
+                            ),
+                        )
+                    }
                 }
             }
 

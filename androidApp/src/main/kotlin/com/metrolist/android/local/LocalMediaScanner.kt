@@ -45,9 +45,9 @@ object LocalMediaScanner {
     private var activeScanJob: Job? = null
 
     private val ARTIST_PAREN_FEAT_REGEX =
-        Regex("""\s*\(\s*(?:feat\.?|ft\.?)\s+([^)]+)\)""", RegexOption.IGNORE_CASE)
+        Regex("""\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring)\s+([^\)\]]+)[\)\]]""", RegexOption.IGNORE_CASE)
     private val ARTIST_SPLIT_REGEX =
-        Regex("""\s*(?:,|;|&|\bfeat\.?|\bft\.?)\s*""", RegexOption.IGNORE_CASE)
+        Regex("""\s*(?:,|;|/|\||&|\bfeat\.?|\bft\.?|\bfeaturing\b)\s*""", RegexOption.IGNORE_CASE)
 
     data class ScanProgress(
         val isScanning: Boolean = false,
@@ -381,12 +381,20 @@ object LocalMediaScanner {
                             )
 
                         val existingSong = existingSongsById[track.songId]
+                        val preservedCustomArtist =
+                            existingSong?.customArtist?.takeUnless { existing ->
+                                existing == track.rawArtist ||
+                                    existing == track.displayArtist ||
+                                    existing.contains('/') ||
+                                    existing.contains(';') ||
+                                    existing.contains('|')
+                            }
                         val songEntity =
                             SongEntity(
                                 id = track.songId,
                                 title = track.title,
                                 customTitle = existingSong?.customTitle,
-                                customArtist = existingSong?.customArtist ?: track.displayArtist,
+                                customArtist = preservedCustomArtist,
                                 duration = track.durationSeconds,
                                 thumbnailUrl = existingSong?.thumbnailUrl ?: track.thumbnailUrl,
                                 albumId = track.albumId,
@@ -613,7 +621,7 @@ object LocalMediaScanner {
                         name = name,
                     )
                 }
-            val displayArtist = rawArtist ?: artists.joinToString(", ") { it.name }
+            val displayArtist = artists.joinToString(", ") { it.name }
 
             val rawAlbum =
                 retriever
@@ -647,6 +655,7 @@ object LocalMediaScanner {
                 songId = songId,
                 title = title,
                 artists = artists,
+                rawArtist = rawArtist,
                 displayArtist = displayArtist,
                 albumId = albumId,
                 albumName = albumName,
@@ -721,6 +730,7 @@ object LocalMediaScanner {
         val songId: String,
         val title: String,
         val artists: List<ExtractedArtist>,
+        val rawArtist: String?,
         val displayArtist: String,
         val albumId: String,
         val albumName: String,

@@ -7,33 +7,55 @@
 
 package com.metrolist.android.ui.screens
 
+import android.graphics.BitmapFactory
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -46,24 +68,40 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.metrolist.android.LocalMiniPlayerBottomInset
 import com.metrolist.android.LocalStartupPresentation
@@ -74,14 +112,15 @@ import com.metrolist.android.ui.components.ErrorBox
 import com.metrolist.android.ui.components.handleItemClick
 import com.metrolist.android.ui.utils.playSong
 import com.metrolist.android.viewmodels.HomeViewModel
-import com.metrolist.shared.auth.AuthManager
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.error_occurred
 import com.metrolist.shared.generated.resources.home_load_failed
 import com.metrolist.shared.generated.resources.home_offline_empty
+import com.metrolist.shared.generated.resources.more_options
 import com.metrolist.shared.generated.resources.no_playable_items
 import com.metrolist.shared.generated.resources.pin_to_speed_dial
+import com.metrolist.shared.generated.resources.play
 import com.metrolist.shared.generated.resources.player_not_ready
 import com.metrolist.shared.generated.resources.recognize_music
 import com.metrolist.shared.generated.resources.refresh
@@ -95,7 +134,6 @@ import com.metrolist.shared.model.YTItem
 import com.metrolist.shared.model.isAvailableOffline
 import com.metrolist.shared.settings.LibraryFilterType
 import com.metrolist.shared.ui.LocalIsTv
-import com.metrolist.shared.ui.components.ChipShelf
 import com.metrolist.shared.ui.components.HomeLoadingPlaceholder
 import com.metrolist.shared.ui.components.PopupVisibility
 import com.metrolist.shared.ui.components.RefreshIndicator
@@ -108,14 +146,20 @@ import com.metrolist.shared.ui.screens.homeContentText
 import com.metrolist.shared.ui.tv.RequestTvFocus
 import com.metrolist.shared.ui.tv.tvFocusHighlight
 import com.metrolist.shared.ui.wrapped.WrappedHomeCard
+import com.metrolist.shared.viewmodels.HomeFeedMode
+import com.metrolist.shared.viewmodels.HomeViewModel as SharedHomeViewModel
 import com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.stringResource
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
+import java.io.File
+import java.net.URI
 
 @OptIn(
     ExperimentalMaterial3Api::class,
@@ -141,6 +185,7 @@ fun HomeScreen(
     val playerNotReadyText = stringResource(Res.string.player_not_ready)
     val noPlayableItemsText = stringResource(Res.string.no_playable_items)
     val shuffleText = stringResource(Res.string.shuffle)
+    val playText = stringResource(Res.string.play)
 
     val rootActive = LocalRootContentActive.current
     val context = LocalContext.current
@@ -162,7 +207,9 @@ fun HomeScreen(
     }.collectAsStateWithLifecycle(initialValue = emptySet())
     val isOffline = !networkState.connected
     val isHomeItemEnabled: (YTItem) -> Boolean = { item ->
-        !isOffline || item.isAvailableOffline(cachedSongIds)
+        uiState.feedMode == HomeFeedMode.OFFLINE ||
+            !isOffline ||
+            item.isAvailableOffline(cachedSongIds)
     }
 
     val listState = rememberLazyListState()
@@ -179,7 +226,6 @@ fun HomeScreen(
 
     var selectedMenuItem by remember { mutableStateOf<YTItem?>(null) }
     var showSpeedDialSurpriseMenu by remember { mutableStateOf(false) }
-    val authManager = remember { AuthManager() }
     var isRefreshing by remember { mutableStateOf(false) }
     val showTopRefreshIndicator = isRefreshing || uiState.isRefreshing
     val isTv = LocalIsTv.current
@@ -202,14 +248,26 @@ fun HomeScreen(
             }
         }
 
-    val selectedChip = uiState.selectedChip
-
     val miniPlayerInset = LocalMiniPlayerBottomInset.current
-    val enablePullToRefresh = !isTv
+    val enablePullToRefresh = !isTv && uiState.feedMode != HomeFeedMode.OFFLINE
     val topPadding = tabContentTopPadding()
 
     val initialTvFocusRequester = remember { FocusRequester() }
     RequestTvFocus(initialTvFocusRequester, enabled = rootActive && !showTopRefreshIndicator)
+
+    val onHomeItemClick: (YTItem) -> Unit = { item ->
+        handleItemClick(
+            item,
+            onNavigateToAlbum,
+            onNavigateToArtist,
+            onNavigateToPlaylist,
+            onNavigateToPodcast,
+            playerConnection,
+            scope,
+            onNavigateToBrowse,
+            startVideo = false,
+        )
+    }
 
     fun shuffleHomeContent() {
         if (playerConnection == null) {
@@ -227,138 +285,208 @@ fun HomeScreen(
         )
     }
 
+    val hasLocalShelves =
+        uiState.localMixSongs.isNotEmpty() ||
+            uiState.recentlyAddedLocalSongs.isNotEmpty() ||
+            uiState.mostPlayedLocalSongs.isNotEmpty()
+    val hasOnlineShelves =
+        uiState.quickPicks.isNotEmpty() ||
+            uiState.keepListening.isNotEmpty() ||
+            uiState.forgottenFavorites.isNotEmpty() ||
+            uiState.newReleases.isNotEmpty() ||
+            uiState.trending.isNotEmpty() ||
+            uiState.albumCharts.isNotEmpty() ||
+            uiState.recapPlaylists.isNotEmpty() ||
+            uiState.podcasts.isNotEmpty() ||
+            uiState.sections.any { it.items.isNotEmpty() } ||
+            uiState.chipFeeds.any { feed -> feed.sections.any { it.items.isNotEmpty() } }
+
+    val renderOfflineFeed =
+        uiState.feedMode == HomeFeedMode.OFFLINE ||
+            (uiState.feedMode == HomeFeedMode.BOTH && isOffline && hasLocalShelves && !hasOnlineShelves)
+
     val homeContent: @Composable () -> Unit = {
-        val sharedText = homeContentText()
-        val onHomeItemClick: (YTItem) -> Unit = { item ->
-            handleItemClick(
-                item,
-                onNavigateToAlbum,
-                onNavigateToArtist,
-                onNavigateToPlaylist,
-                onNavigateToPodcast,
-                playerConnection,
-                scope,
-                onNavigateToBrowse,
-                startVideo = false,
+        val sharedText = homeContentText().copy(speedDial = "")
+        if (renderOfflineFeed) {
+            OfflineHomeFeed(
+                uiState = uiState,
+                listState = listState,
+                contentPadding =
+                    PaddingValues(
+                        top = topPadding,
+                        bottom = miniPlayerInset + 16.dp,
+                    ),
+                currentSongId = currentSong.value?.id,
+                playLabel = playText,
+                shuffleLabel = shuffleText,
+                onCycleMode = viewModel.shared::cycleFeedMode,
+                onOpenLibrary = { onNavigateToLibrary(null) },
+                onSpeedDialItemClick = { item ->
+                    if (item is SongItem) {
+                        playSong(item, playerConnection, scope)
+                    } else {
+                        onHomeItemClick(item)
+                    }
+                },
+                onSongClick = { shelfSongs, index, shelfTitle ->
+                    val connection = playerConnection
+                    if (connection == null) {
+                        Toast.makeText(context, playerNotReadyText, Toast.LENGTH_SHORT).show()
+                    } else {
+                        connection.playQueue(shelfSongs, index, queueTitle = shelfTitle, finite = true)
+                    }
+                },
+                onPlayShelf = { shelfSongs, shelfTitle ->
+                    val connection = playerConnection
+                    if (connection == null) {
+                        Toast.makeText(context, playerNotReadyText, Toast.LENGTH_SHORT).show()
+                    } else if (shelfSongs.isNotEmpty()) {
+                        connection.playQueue(shelfSongs, queueTitle = shelfTitle, finite = true)
+                    }
+                },
+                onShuffleShelf = { shelfSongs, shelfTitle ->
+                    val connection = playerConnection
+                    if (connection == null) {
+                        Toast.makeText(context, playerNotReadyText, Toast.LENGTH_SHORT).show()
+                    } else if (shelfSongs.isNotEmpty()) {
+                        connection.shuffleQueue(shelfSongs, queueTitle = shelfTitle, finite = true)
+                    }
+                },
+                onShuffleAll = ::shuffleHomeContent,
+                onItemLongClick = { selectedMenuItem = it },
+                onShowSurpriseMenu = { showSpeedDialSurpriseMenu = true },
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .onGloballyPositioned {
+                            startupPresentation?.homeLaidOut = true
+                        }.focusGroup()
+                        .focusRestorer(),
             )
-        }
-        HomeContent(
-            uiState = uiState,
-            shelfCache = viewModel.shared.shelfCache,
-            onLoadMore = viewModel.shared::loadMoreSections,
-            text = sharedText,
-            onVideoItemClick = { item ->
-                when (item) {
-                    is SongItem -> playSong(item, playerConnection, scope)
-                    is BrowseItem -> onNavigateToVideoBrowse(item.id, item.params, item.title)
-                    else -> Unit
-                }
-            },
-            onItemClick = onHomeItemClick,
-            onSpeedDialItemClick = { item ->
-                if (item is SongItem) {
-                    playerConnection?.startRadio(item)
-                } else {
-                    onHomeItemClick(item)
-                }
-            },
-            onItemLongClick = { selectedMenuItem = it },
-            onShuffleSongs = { songs -> playerConnection?.shuffleQueue(songs, queueTitle = sharedText.shuffle) },
-            onPlaySongs = { songs -> playerConnection?.playQueue(songs, queueTitle = sharedText.quickPicks) },
-            onLibraryClick = onNavigateToLibrary,
-            onLocalShelfClick = onNavigateToHomeSection,
-            onArtistClick = { artistId -> onNavigateToArtist(artistId) },
-            onPlayAlbum = { album ->
-                playerConnection?.playAlbum(album.id, album.title)
-            },
-            isItemEnabled = isHomeItemEnabled,
-            onShowSurpriseMenu = { showSpeedDialSurpriseMenu = true },
-            currentSongId = remember(currentSong) { derivedStateOf { currentSong.value?.id } },
-            isPlaying = isPlaying,
-            speedDialSurpriseAtEndOfFirstPage = true,
-            listState = listState,
-            contentPadding =
-                PaddingValues(
-                    top = topPadding,
-                    bottom = miniPlayerInset + 16.dp,
-                ),
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .onGloballyPositioned {
-                        startupPresentation?.homeLaidOut = true
-                    }.focusGroup()
-                    .focusRestorer(),
-            header = { horizontalShelves ->
-                if (isTv) {
-                    item(key = "tv_refresh") {
-                        Button(
-                            onClick = {
-                                isRefreshing = true
-                                viewModel.shared.refresh { isRefreshing = false }
-                            },
-                            enabled = rootActive && !showTopRefreshIndicator,
-                            modifier =
-                                Modifier
-                                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                                    .focusRequester(initialTvFocusRequester)
-                                    .tvFocusHighlight(),
-                            shapes = ButtonDefaults.shapes(),
-                        ) {
-                            Text(stringResource(if (showTopRefreshIndicator) Res.string.refreshing else Res.string.refresh))
-                        }
+        } else {
+            HomeContent(
+                uiState = uiState,
+                shelfCache = viewModel.shared.shelfCache,
+                onLoadMore = viewModel.shared::loadMoreSections,
+                text = sharedText,
+                onVideoItemClick = { item ->
+                    when (item) {
+                        is SongItem -> playSong(item, playerConnection, scope)
+                        is BrowseItem -> onNavigateToVideoBrowse(item.id, item.params, item.title)
+                        else -> Unit
                     }
-                }
-                when {
-                    uiState.showLoadingPlaceholder -> {
-                        item(key = "home_loading") {
-                            HomeLoadingPlaceholder(horizontalShelves = horizontalShelves)
+                },
+                onItemClick = onHomeItemClick,
+                onSpeedDialItemClick = { item ->
+                    if (item is SongItem) {
+                        if (isOffline || item.id.startsWith("local_")) {
+                            playSong(item, playerConnection, scope)
+                        } else {
+                            playerConnection?.startRadio(item)
                         }
+                    } else {
+                        onHomeItemClick(item)
                     }
-
-                    isOffline && uiState.hasNoHomeContent() -> {
-                        item(key = "home_offline") {
-                            Text(stringResource(Res.string.home_offline_empty), modifier = Modifier.padding(24.dp))
-                        }
-                    }
-
-                    !isOffline && uiState.error != null -> {
-                        item {
-                            Column(
-                                modifier = Modifier.padding(16.dp),
+                },
+                onItemLongClick = { selectedMenuItem = it },
+                onShuffleSongs = { songs -> playerConnection?.shuffleQueue(songs, queueTitle = sharedText.shuffle) },
+                onPlaySongs = { songs -> playerConnection?.playQueue(songs, queueTitle = sharedText.quickPicks) },
+                onLibraryClick = onNavigateToLibrary,
+                onLocalShelfClick = onNavigateToHomeSection,
+                onArtistClick = { artistId -> onNavigateToArtist(artistId) },
+                onPlayAlbum = { album ->
+                    playerConnection?.playAlbum(album.id, album.title)
+                },
+                isItemEnabled = isHomeItemEnabled,
+                onShowSurpriseMenu = { showSpeedDialSurpriseMenu = true },
+                currentSongId = remember(currentSong) { derivedStateOf { currentSong.value?.id } },
+                isPlaying = isPlaying,
+                speedDialSurpriseAtEndOfFirstPage = true,
+                listState = listState,
+                contentPadding =
+                    PaddingValues(
+                        top = topPadding,
+                        bottom = miniPlayerInset + 16.dp,
+                    ),
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .onGloballyPositioned {
+                            startupPresentation?.homeLaidOut = true
+                        }.focusGroup()
+                        .focusRestorer(),
+                header = { horizontalShelves ->
+                    if (isTv) {
+                        item(key = "tv_refresh") {
+                            Button(
+                                onClick = {
+                                    isRefreshing = true
+                                    viewModel.shared.refresh { isRefreshing = false }
+                                },
+                                enabled = rootActive && !showTopRefreshIndicator,
+                                modifier =
+                                    Modifier
+                                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                                        .focusRequester(initialTvFocusRequester)
+                                        .tvFocusHighlight(),
+                                shapes = ButtonDefaults.shapes(),
                             ) {
-                                Text(stringResource(Res.string.error_occurred))
-                                ErrorBox(
-                                    uiState.error?.localizedYouTubeRequestError(Res.string.home_load_failed)
-                                        ?: stringResource(Res.string.home_load_failed),
-                                )
-                                TextButton(onClick = { viewModel.shared.refresh {} }, shapes = ButtonDefaults.shapes()) {
-                                    Text(stringResource(Res.string.try_again))
-                                }
+                                Text(stringResource(if (showTopRefreshIndicator) Res.string.refreshing else Res.string.refresh))
                             }
                         }
                     }
 
-                    else -> {
-                        item {
-                            ChipShelf(
-                                options = uiState.chips,
-                                selectedOption = selectedChip,
-                                onSelectionChange = viewModel.shared::toggleChip,
-                                label = { it.title },
-                                modifier = Modifier.padding(top = 1.dp),
-                            )
+                    item(key = "home_feed_mode_chip") {
+                        HomeFeedModeChip(
+                            mode = uiState.feedMode,
+                            onCycleMode = viewModel.shared::cycleFeedMode,
+                        )
+                    }
+
+                    when {
+                        uiState.showLoadingPlaceholder -> {
+                            item(key = "home_loading") {
+                                HomeLoadingPlaceholder(horizontalShelves = horizontalShelves)
+                            }
                         }
-                        item(key = "wrapped_card") {
-                            WrappedHomeCard(
-                                onClick = onNavigateToWrapped,
-                                onDismissed = { Toast.makeText(context, it, Toast.LENGTH_LONG).show() },
-                            )
+
+                        isOffline && uiState.hasNoHomeContent() -> {
+                            item(key = "home_offline") {
+                                Text(stringResource(Res.string.home_offline_empty), modifier = Modifier.padding(24.dp))
+                            }
+                        }
+
+                        !isOffline && uiState.error != null -> {
+                            item(key = "home_error") {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                ) {
+                                    Text(stringResource(Res.string.error_occurred))
+                                    ErrorBox(
+                                        uiState.error?.localizedYouTubeRequestError(Res.string.home_load_failed)
+                                            ?: stringResource(Res.string.home_load_failed),
+                                    )
+                                    TextButton(onClick = { viewModel.shared.refresh {} }, shapes = ButtonDefaults.shapes()) {
+                                        Text(stringResource(Res.string.try_again))
+                                    }
+                                }
+                            }
+                        }
+
+                        else -> {
+                            if (uiState.feedMode == HomeFeedMode.BOTH || uiState.feedMode == HomeFeedMode.ONLINE) {
+                                item(key = "wrapped_card") {
+                                    WrappedHomeCard(
+                                        onClick = onNavigateToWrapped,
+                                        onDismissed = { Toast.makeText(context, it, Toast.LENGTH_LONG).show() },
+                                    )
+                                }
+                            }
                         }
                     }
-                }
-            },
-        )
+                },
+            )
+        }
     }
 
     Box(
@@ -413,6 +541,7 @@ fun HomeScreen(
                         shape = RoundedCornerShape(8.dp),
                         containerColor = MaterialTheme.colorScheme.primaryContainer,
                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.testTag("home_recognize_fab"),
                     ) {
                         Icon(
                             imageVector = MetrolistIcons.Outlined.AudioCapture,
@@ -422,6 +551,7 @@ fun HomeScreen(
                     FloatingActionButton(
                         onClick = ::shuffleHomeContent,
                         shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.testTag("home_shuffle_fab"),
                     ) {
                         Icon(
                             imageVector = MetrolistIcons.Rounded.Shuffle,
@@ -450,6 +580,606 @@ fun HomeScreen(
             onSetPinned = viewModel.shared::setSpeedDialSurprisePinned,
         )
     }
+}
+
+@Composable
+private fun HomeFeedModeChip(
+    mode: HomeFeedMode,
+    onCycleMode: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.Start,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FilterChip(
+            selected = mode != HomeFeedMode.BOTH,
+            onClick = onCycleMode,
+            label = { Text(mode.label) },
+            leadingIcon = {
+                Icon(
+                    imageVector =
+                        when (mode) {
+                            HomeFeedMode.BOTH -> MetrolistIcons.AutoMirrored.Rounded.QueueMusic
+                            HomeFeedMode.OFFLINE -> MetrolistIcons.Outlined.Download
+                            HomeFeedMode.ONLINE -> MetrolistIcons.AutoMirrored.Outlined.TrendingUp
+                        },
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            },
+            modifier = Modifier.testTag("home_feed_mode_chip"),
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun OfflineHomeFeed(
+    uiState: SharedHomeViewModel.HomeUiState,
+    listState: LazyListState,
+    contentPadding: PaddingValues,
+    currentSongId: String?,
+    playLabel: String,
+    shuffleLabel: String,
+    onCycleMode: () -> Unit,
+    onOpenLibrary: () -> Unit,
+    onSpeedDialItemClick: (YTItem) -> Unit,
+    onSongClick: (List<SongItem>, Int, String) -> Unit,
+    onPlayShelf: (List<SongItem>, String) -> Unit,
+    onShuffleShelf: (List<SongItem>, String) -> Unit,
+    onShuffleAll: () -> Unit,
+    onItemLongClick: (YTItem) -> Unit,
+    onShowSurpriseMenu: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val speedDialCandidates = remember(uiState.speedDialItems) { uiState.speedDialItems.take(8) }
+    val hasAnyContent =
+        speedDialCandidates.isNotEmpty() ||
+            uiState.localMixSongs.isNotEmpty() ||
+            uiState.recentlyAddedLocalSongs.isNotEmpty() ||
+            uiState.mostPlayedLocalSongs.isNotEmpty()
+
+    LazyColumn(
+        state = listState,
+        contentPadding = contentPadding,
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        modifier = modifier,
+    ) {
+        item(key = "offline_mode_chip") {
+            HomeFeedModeChip(
+                mode = uiState.feedMode,
+                onCycleMode = onCycleMode,
+            )
+        }
+
+        item(key = "offline_speed_dial_grid") {
+            OfflineSpeedDialSection(
+                items = speedDialCandidates,
+                pinnedIds = uiState.speedDialPinnedIds.toSet(),
+                shuffleLabel = shuffleLabel,
+                onOpenLibrary = onOpenLibrary,
+                onItemClick = onSpeedDialItemClick,
+                onItemLongClick = onItemLongClick,
+                onShuffleAll = onShuffleAll,
+                onShowSurpriseMenu = onShowSurpriseMenu,
+            )
+        }
+
+        if (!hasAnyContent) {
+            item(key = "offline_empty_notice") {
+                Card(
+                    colors =
+                        CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        ),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(Res.string.home_offline_empty),
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        TextButton(
+                            onClick = onOpenLibrary,
+                            modifier = Modifier.testTag("offline_open_library_button"),
+                        ) {
+                            Text("Scan or open Library")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (uiState.localMixSongs.isNotEmpty()) {
+            item(key = "offline_time_of_day_mix") {
+                OfflineSongShelf(
+                    title = uiState.localMixTitle,
+                    songs = uiState.localMixSongs,
+                    currentSongId = currentSongId,
+                    playLabel = playLabel,
+                    shuffleLabel = shuffleLabel,
+                    onSongClick = { index -> onSongClick(uiState.localMixSongs, index, uiState.localMixTitle) },
+                    onSongLongClick = onItemLongClick,
+                    onPlayAll = { onPlayShelf(uiState.localMixSongs, uiState.localMixTitle) },
+                    onShuffleAll = { onShuffleShelf(uiState.localMixSongs, uiState.localMixTitle) },
+                    shelfTestTag = "shelf_time_of_day_mix",
+                )
+            }
+        }
+
+        if (uiState.recentlyAddedLocalSongs.isNotEmpty()) {
+            item(key = "offline_recently_added") {
+                val shelfTitle = "Recently added"
+                OfflineSongShelf(
+                    title = shelfTitle,
+                    songs = uiState.recentlyAddedLocalSongs,
+                    currentSongId = currentSongId,
+                    playLabel = playLabel,
+                    shuffleLabel = shuffleLabel,
+                    onSongClick = { index -> onSongClick(uiState.recentlyAddedLocalSongs, index, shelfTitle) },
+                    onSongLongClick = onItemLongClick,
+                    onPlayAll = { onPlayShelf(uiState.recentlyAddedLocalSongs, shelfTitle) },
+                    onShuffleAll = { onShuffleShelf(uiState.recentlyAddedLocalSongs, shelfTitle) },
+                    shelfTestTag = "shelf_recently_added_local",
+                )
+            }
+        }
+
+        if (uiState.mostPlayedLocalSongs.isNotEmpty()) {
+            item(key = "offline_most_played") {
+                val shelfTitle = "Most played local"
+                OfflineSongShelf(
+                    title = shelfTitle,
+                    songs = uiState.mostPlayedLocalSongs,
+                    currentSongId = currentSongId,
+                    playLabel = playLabel,
+                    shuffleLabel = shuffleLabel,
+                    onSongClick = { index -> onSongClick(uiState.mostPlayedLocalSongs, index, shelfTitle) },
+                    onSongLongClick = onItemLongClick,
+                    onPlayAll = { onPlayShelf(uiState.mostPlayedLocalSongs, shelfTitle) },
+                    onShuffleAll = { onShuffleShelf(uiState.mostPlayedLocalSongs, shelfTitle) },
+                    shelfTestTag = "shelf_most_played_local",
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun OfflineSpeedDialSection(
+    items: List<YTItem>,
+    pinnedIds: Set<String>,
+    shuffleLabel: String,
+    onOpenLibrary: () -> Unit,
+    onItemClick: (YTItem) -> Unit,
+    onItemLongClick: (YTItem) -> Unit,
+    onShuffleAll: () -> Unit,
+    onShowSurpriseMenu: () -> Unit,
+) {
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .widthIn(max = 600.dp)
+                .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Spacer(modifier = Modifier.weight(1f))
+            IconButton(
+                onClick = onOpenLibrary,
+                modifier = Modifier.testTag("speed_dial_open_library_button"),
+            ) {
+                ChevronRightIcon(contentDescription = "Open library")
+            }
+        }
+
+        val tiles: List<YTItem?> =
+            remember(items) {
+                items.take(8).map<YTItem, YTItem?> { it } + null
+            }
+        val rows = remember(tiles) { tiles.chunked(3) }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            rows.forEach { rowTiles ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    rowTiles.forEach { tileItem ->
+                        if (tileItem != null) {
+                            OfflineSpeedDialTile(
+                                item = tileItem,
+                                isPinned = tileItem.id in pinnedIds,
+                                onClick = { onItemClick(tileItem) },
+                                onLongClick = { onItemLongClick(tileItem) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier =
+                                    Modifier
+                                        .weight(1f)
+                                        .aspectRatio(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .combinedClickable(
+                                            onClick = onShuffleAll,
+                                            onLongClick = onShowSurpriseMenu,
+                                        ).testTag("speed_dial_shuffle_tile"),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.padding(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = MetrolistIcons.Rounded.Shuffle,
+                                            contentDescription = shuffleLabel,
+                                            modifier = Modifier.size(28.dp),
+                                        )
+                                        Text(
+                                            text = shuffleLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    repeat(3 - rowTiles.size) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun OfflineSpeedDialTile(
+    item: YTItem,
+    isPinned: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier =
+            modifier
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = onLongClick,
+                ).testTag("speed_dial_tile_${item.id}"),
+    ) {
+        LocalArtworkImage(
+            thumbnailUrl = item.thumbnail,
+            contentDescription = item.title,
+            modifier = Modifier.fillMaxSize(),
+        )
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f)),
+                        ),
+                    ),
+        )
+        if (isPinned) {
+            Icon(
+                imageVector = MetrolistIcons.Filled.PushPin,
+                contentDescription = null,
+                tint = Color.White,
+                modifier =
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .size(16.dp),
+            )
+        }
+        val tileTitle =
+            if (item is SongItem) {
+                item.customTitle?.takeIf { it.isNotBlank() } ?: item.title
+            } else {
+                item.title
+            }
+        Text(
+            text = tileTitle,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+            color = Color.White,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier =
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(8.dp),
+        )
+    }
+}
+
+@Composable
+private fun OfflineSongShelf(
+    title: String,
+    songs: List<SongItem>,
+    currentSongId: String?,
+    playLabel: String,
+    shuffleLabel: String,
+    onSongClick: (Int) -> Unit,
+    onSongLongClick: (SongItem) -> Unit,
+    onPlayAll: () -> Unit,
+    onShuffleAll: () -> Unit,
+    shelfTestTag: String,
+) {
+    val songColumns = remember(songs) { songs.chunked(4) }
+
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .testTag(shelfTestTag),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onPlayAll) {
+                Text(playLabel)
+            }
+            IconButton(onClick = onShuffleAll) {
+                Icon(
+                    imageVector = MetrolistIcons.Rounded.Shuffle,
+                    contentDescription = shuffleLabel,
+                )
+            }
+        }
+
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            itemsIndexed(
+                items = songColumns,
+                key = { columnIndex, column -> "${columnIndex}_${column.firstOrNull()?.id.orEmpty()}" },
+            ) { columnIndex, columnSongs ->
+                val baseIndex = columnIndex * 4
+                Column(
+                    modifier = Modifier.width(312.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    columnSongs.forEachIndexed { offset, song ->
+                        LocalSongRow(
+                            song = song,
+                            isCurrent = song.id == currentSongId,
+                            onClick = { onSongClick(baseIndex + offset) },
+                            onLongClick = { onSongLongClick(song) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun LocalSongRow(
+    song: SongItem,
+    isCurrent: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val displayTitle = song.customTitle?.takeIf { it.isNotBlank() } ?: song.title
+    val subtitle = remember(song) { formatLocalSongSubtitle(song) }
+
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = onLongClick,
+                ).padding(horizontal = 4.dp, vertical = 6.dp)
+                .testTag("local_song_row_${song.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        LocalArtworkImage(
+            thumbnailUrl = song.thumbnail,
+            contentDescription = displayTitle,
+            modifier =
+                Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(8.dp)),
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = displayTitle,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (subtitle.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        IconButton(onClick = onLongClick) {
+            Icon(
+                imageVector = MetrolistIcons.Default.MoreVert,
+                contentDescription = stringResource(Res.string.more_options),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LocalArtworkImage(
+    thumbnailUrl: String?,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, thumbnailUrl) {
+        value =
+            if (thumbnailUrl.isNullOrBlank()) {
+                null
+            } else {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val decoded =
+                            when {
+                                thumbnailUrl.startsWith("file:") -> {
+                                    val path = URI(thumbnailUrl).path
+                                    path?.let { File(it) }?.takeIf(File::exists)?.let {
+                                        BitmapFactory.decodeFile(it.absolutePath)
+                                    }
+                                }
+
+                                thumbnailUrl.startsWith("content:") -> {
+                                    context.contentResolver.openInputStream(thumbnailUrl.toUri())?.use { stream ->
+                                        BitmapFactory.decodeStream(stream)
+                                    }
+                                }
+
+                                else -> null
+                            }
+                        decoded?.asImageBitmap()
+                    }.getOrNull()
+                }
+            }
+    }
+
+    Box(
+        modifier = modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh),
+        contentAlignment = Alignment.Center,
+    ) {
+        val loaded = bitmap
+        if (loaded != null) {
+            Image(
+                bitmap = loaded,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Icon(
+                imageVector = MetrolistIcons.AutoMirrored.Rounded.QueueMusic,
+                contentDescription = contentDescription,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(24.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChevronRightIcon(
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+) {
+    val tint = LocalContentColor.current
+    Box(
+        modifier =
+            modifier
+                .size(24.dp)
+                .semantics {
+                    if (contentDescription != null) {
+                        this.contentDescription = contentDescription
+                    }
+                },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.size(14.dp)) {
+            val path =
+                Path().apply {
+                    moveTo(size.width * 0.30f, size.height * 0.15f)
+                    lineTo(size.width * 0.75f, size.height * 0.50f)
+                    lineTo(size.width * 0.30f, size.height * 0.85f)
+                }
+            drawPath(
+                path = path,
+                color = tint,
+                style =
+                    Stroke(
+                        width = 2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round,
+                    ),
+            )
+        }
+    }
+}
+
+private fun formatDurationSeconds(durationSeconds: Int?): String? {
+    val total = durationSeconds?.takeIf { it > 0 } ?: return null
+    val hours = total / 3600
+    val minutes = (total % 3600) / 60
+    val seconds = total % 60
+    return if (hours > 0) {
+        "%d:%02d:%02d".format(hours, minutes, seconds)
+    } else {
+        "%d:%02d".format(minutes, seconds)
+    }
+}
+
+private fun formatLocalSongSubtitle(song: SongItem): String {
+    val artistLabel =
+        song.customArtist
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: song.artists
+                .mapNotNull { it.name.trim().takeIf(String::isNotEmpty) }
+                .distinct()
+                .joinToString(", ")
+                .takeIf { it.isNotEmpty() }
+    val albumLabel = song.album?.name?.trim()?.takeIf { it.isNotEmpty() }
+    val durationLabel = formatDurationSeconds(song.duration)
+    return listOfNotNull(artistLabel, albumLabel, durationLabel).joinToString(" • ")
 }
 
 @Composable
