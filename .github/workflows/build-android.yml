@@ -9,7 +9,7 @@ on:
         description: APK variant to build and upload as an artifact
         type: choice
         options: [debug, release]
-        default: debug
+        default: release
 
 concurrency:
   group: android-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
@@ -22,13 +22,15 @@ jobs:
     permissions:
       contents: read
     with:
-      variant: ${{ inputs.variant || 'debug' }}
+      variant: ${{ inputs.variant || 'release' }}
       upload-artifact: true
-      require-signing: ${{ inputs.variant == 'release' }}
+      require-signing: ${{ true }}
       cache-read-only: false
     secrets:
       KEYSTORE_PATH: ${{ secrets.KEYSTORE_PATH || secrets.KEYSTORE }}
       KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
 
   cleanup:
     name: Keep 3 latest builds
