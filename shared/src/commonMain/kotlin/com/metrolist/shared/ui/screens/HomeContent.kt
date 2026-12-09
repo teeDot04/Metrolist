@@ -111,6 +111,7 @@ import com.metrolist.shared.ui.components.SpeedDialGrid
 import com.metrolist.shared.ui.components.VideoShelf
 import com.metrolist.shared.ui.components.YTGridItem
 import com.metrolist.shared.ui.components.YTListItem
+import com.metrolist.shared.ui.components.ChevronRightIcon
 import com.metrolist.shared.ui.components.carouselArtworkShape
 import com.metrolist.shared.ui.components.rememberItemPlayback
 import com.metrolist.shared.ui.navigation.AdaptiveWidthBreakpoint
@@ -221,6 +222,7 @@ fun HomeContent(
     header: (LazyListScope.(horizontalShelves: Boolean) -> Unit)? = null,
     shelfCache: HomeShelfCache? = null,
     onPlaySongs: ((List<SongItem>) -> Unit)? = null,
+    topHeaderLeading: (@Composable () -> Unit)? = null,
 ) {
     val activeSongId =
         remember(currentSongId) {
@@ -240,10 +242,17 @@ fun HomeContent(
             contentPadding = contentPadding,
             verticalArrangement = Arrangement.spacedBy(if (isWide) 16.dp else 8.dp),
         ) {
+            val firstShelf = effectiveShelves.firstOrNull()
+            val mergeTop = topHeaderLeading != null && firstShelf?.style == HomeShelfStyle.SPEED_DIAL && (firstShelf.headerTitle ?: firstShelf.title).isBlank()
             header?.invoke(this, horizontalShelves)
-
+            if (topHeaderLeading != null && !mergeTop) {
+                item(key = "home_top_header_leading") {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = if (isWide) 24.dp else 16.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) { topHeaderLeading() }
+                }
+            }
             renderHomeShelves(
                 shelves = effectiveShelves,
+                firstShelfLeadingHeader = topHeaderLeading.takeIf { mergeTop },
                 shuffleLabel = text.shuffle,
                 onItemClick = onItemClick,
                 onVideoItemClick = onVideoItemClick,
@@ -397,6 +406,7 @@ private fun HomeShelfTransition(
 
 fun LazyListScope.renderHomeShelves(
     shelves: List<HomeShelf>,
+    firstShelfLeadingHeader: (@Composable () -> Unit)? = null,
     shuffleLabel: String,
     onItemClick: (YTItem) -> Unit,
     onVideoItemClick: (YTItem) -> Unit = onItemClick,
@@ -420,7 +430,7 @@ fun LazyListScope.renderHomeShelves(
     isWide: Boolean = false,
     onPlaySongs: ((List<SongItem>) -> Unit)? = null,
 ) {
-    shelves.forEach { shelf ->
+    shelves.forEachIndexed { shelfIndex, shelf ->
         shelf.chipTitle?.let { title ->
             item(key = "${shelf.key}_chip_header", contentType = "home_chip_header") {
                 Box(
@@ -523,6 +533,7 @@ fun LazyListScope.renderHomeShelves(
                     HomeShelfTransition(shelf) { current ->
                         DefaultHomeShelf(
                             shelf = current,
+                            leadingHeaderContent = firstShelfLeadingHeader.takeIf { shelfIndex == 0 },
                             shuffleLabel = shuffleLabel,
                             onItemClick = onItemClick,
                             onVideoItemClick = onVideoItemClick,
@@ -556,6 +567,7 @@ fun LazyListScope.renderHomeShelves(
 @Composable
 internal fun DefaultHomeShelf(
     shelf: HomeShelf,
+    leadingHeaderContent: (@Composable () -> Unit)? = null,
     shuffleLabel: String,
     onItemClick: (YTItem) -> Unit,
     onVideoItemClick: (YTItem) -> Unit = onItemClick,
@@ -591,6 +603,7 @@ internal fun DefaultHomeShelf(
             isItemEnabled,
             isWide,
             onPlaySongs,
+            leadingHeaderContent,
         )
 
         if (isVideoShelf) {
@@ -693,9 +706,30 @@ private fun HomeShelfHeader(
     isItemEnabled: (YTItem) -> Boolean,
     isWide: Boolean,
     onPlaySongs: ((List<SongItem>) -> Unit)?,
+    leadingHeaderContent: (@Composable () -> Unit)? = null,
 ) {
     val songs = shelf.items.filterIsInstance<SongItem>().filter(isItemEnabled)
     val isLibraryAlbums = shelf.headerAction == HomeShelfHeaderAction.LIBRARY && shelf.browseId?.startsWith("FEmusic_library") == true
+    val navClick: (() -> Unit)? = if (shelf.items.isNotEmpty() || shelf.headerAction == HomeShelfHeaderAction.BROWSE || isLibraryAlbums) {
+        when (shelf.headerNavigationAction(onLocalShelfClick != null)) {
+            HomeShelfHeaderAction.BROWSE -> shelf.browseId?.takeIf(String::isNotBlank)?.let { id -> { onItemClick(BrowseItem(id, shelf.title, params = shelf.params)) } }
+            HomeShelfHeaderAction.LIBRARY -> onLibraryClick?.let { click -> { click(LibraryFilterType.ALBUMS.takeIf { isLibraryAlbums }) } }
+            HomeShelfHeaderAction.LOCAL -> onLocalShelfClick?.let { click -> { click(shelf) } }
+            else -> null
+        }
+    } else null
+    if (leadingHeaderContent != null && (shelf.headerTitle ?: shelf.title).isBlank()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = if (isWide) 24.dp else 16.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            leadingHeaderContent()
+            Spacer(Modifier.weight(1f))
+            if (navClick != null) {
+                IconButton(onClick = navClick, modifier = Modifier.size(36.dp)) {
+                    ChevronRightIcon(contentDescription = stringResource(Res.string.see_all))
+                }
+            }
+        }
+        return
+    }
     SectionTitle(
         title = shelf.headerTitle ?: shelf.title,
         label = shelf.label,

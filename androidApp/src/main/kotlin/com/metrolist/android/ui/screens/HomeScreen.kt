@@ -402,6 +402,7 @@ fun HomeScreen(
                 currentSongId = remember(currentSong) { derivedStateOf { currentSong.value?.id } },
                 isPlaying = isPlaying,
                 speedDialSurpriseAtEndOfFirstPage = true,
+                topHeaderLeading = { HomeFeedModePill(mode = uiState.feedMode, onCycleMode = viewModel.shared::cycleFeedMode) },
                 listState = listState,
                 contentPadding =
                     PaddingValues(
@@ -434,13 +435,6 @@ fun HomeScreen(
                                 Text(stringResource(if (showTopRefreshIndicator) Res.string.refreshing else Res.string.refresh))
                             }
                         }
-                    }
-
-                    item(key = "home_feed_mode_chip") {
-                        HomeFeedModeChip(
-                            mode = uiState.feedMode,
-                            onCycleMode = viewModel.shared::cycleFeedMode,
-                        )
                     }
 
                     when {
@@ -583,38 +577,29 @@ fun HomeScreen(
 }
 
 @Composable
-private fun HomeFeedModeChip(
+private fun HomeFeedModePill(
     mode: HomeFeedMode,
     onCycleMode: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.Start,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        FilterChip(
-            selected = mode != HomeFeedMode.BOTH,
-            onClick = onCycleMode,
-            label = { Text(mode.label) },
-            leadingIcon = {
-                Icon(
-                    imageVector =
-                        when (mode) {
-                            HomeFeedMode.BOTH -> MetrolistIcons.AutoMirrored.Rounded.QueueMusic
-                            HomeFeedMode.OFFLINE -> MetrolistIcons.Outlined.Download
-                            HomeFeedMode.ONLINE -> MetrolistIcons.AutoMirrored.Outlined.TrendingUp
-                        },
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-            },
-            modifier = Modifier.testTag("home_feed_mode_chip"),
-        )
-    }
+    FilterChip(
+        selected = mode != HomeFeedMode.BOTH,
+        onClick = onCycleMode,
+        label = { Text(mode.label) },
+        leadingIcon = {
+            Icon(
+                imageVector =
+                    when (mode) {
+                        HomeFeedMode.BOTH -> MetrolistIcons.AutoMirrored.Rounded.QueueMusic
+                        HomeFeedMode.OFFLINE -> MetrolistIcons.Outlined.Download
+                        HomeFeedMode.ONLINE -> MetrolistIcons.AutoMirrored.Outlined.TrendingUp
+                    },
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+        },
+        modifier = modifier.testTag("home_feed_mode_chip"),
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -650,15 +635,10 @@ private fun OfflineHomeFeed(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = modifier,
     ) {
-        item(key = "offline_mode_chip") {
-            HomeFeedModeChip(
-                mode = uiState.feedMode,
-                onCycleMode = onCycleMode,
-            )
-        }
-
         item(key = "offline_speed_dial_grid") {
             OfflineSpeedDialSection(
+                mode = uiState.feedMode,
+                onCycleMode = onCycleMode,
                 items = speedDialCandidates,
                 pinnedIds = uiState.speedDialPinnedIds.toSet(),
                 shuffleLabel = shuffleLabel,
@@ -759,6 +739,8 @@ private fun OfflineHomeFeed(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun OfflineSpeedDialSection(
+    mode: HomeFeedMode,
+    onCycleMode: () -> Unit,
     items: List<YTItem>,
     pinnedIds: Set<String>,
     shuffleLabel: String,
@@ -774,16 +756,17 @@ private fun OfflineSpeedDialSection(
                 .fillMaxWidth()
                 .widthIn(max = 600.dp)
                 .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            HomeFeedModePill(mode = mode, onCycleMode = onCycleMode)
             Spacer(modifier = Modifier.weight(1f))
             IconButton(
                 onClick = onOpenLibrary,
-                modifier = Modifier.testTag("speed_dial_open_library_button"),
+                modifier = Modifier.size(36.dp).testTag("speed_dial_open_library_button"),
             ) {
                 ChevronRightIcon(contentDescription = "Open library")
             }
