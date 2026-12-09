@@ -3302,6 +3302,7 @@ class MusicService :
                             videoId = song.id,
                             url = localUri.toString(),
                             clientName = "local",
+                            headers = emptyMap(),
                             mimeType = contentResolver.getType(localUri),
                             durationSeconds = song.duration?.toLong(),
                         ),
