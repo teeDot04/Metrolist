@@ -1,17 +1,18 @@
 name: Build Android
 
 on:
+  push:
+    branches: [custom-local-media]
   workflow_dispatch:
     inputs:
       variant:
         description: APK variant to build and upload as an artifact
         type: choice
-        options: [release, debug]
-        default: release
+        options: [debug, release]
+        default: debug
 
 concurrency:
-  # Dispatched APK builds get their own group so pushes to main cannot cancel them.
-  group: android-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+  group: android-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -22,16 +23,53 @@ jobs:
       contents: read
     with:
       variant: ${{ inputs.variant || 'debug' }}
-      upload-artifact: ${{ github.event_name == 'workflow_dispatch' }}
+      upload-artifact: true
       require-signing: ${{ inputs.variant == 'release' }}
-      cache-read-only: ${{ github.event_name == 'pull_request' }}
+      cache-read-only: false
     secrets:
       KEYSTORE_PATH: ${{ secrets.KEYSTORE_PATH || secrets.KEYSTORE }}
       KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-      LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
-      LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
-      GRADLE_ENCRYPTION_KEY: ${{ secrets.GRADLE_ENCRYPTION_KEY }}
-      LYPRIO_BASE_URL: ${{ secrets.LYPRIO_BASE_URL }}
-      LYPRIO_HMAC_KEY: ${{ secrets.LYPRIO_HMAC_KEY }}
+
+  cleanup:
+    name: Keep 3 latest builds
+    needs: build
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const { data } = await github.rest.actions.listArtifactsForRepo({
+              owner,
+              repo,
+              per_page: 100,
+            });
+            const sorted = data.artifacts
+              .filter(a => !a.expired)
+              .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+            for (const old of sorted.slice(3)) {
+              await github.rest.actions.deleteArtifact({
+                owner,
+                repo,
+                artifact_id: old.id,
+              });
+            }
+            const runs = await github.rest.actions.listWorkflowRuns({
+              owner,
+              repo,
+              workflow_id: 'build-android.yml',
+              per_page: 100,
+            });
+            const completed = runs.data.workflow_runs
+              .filter(r => r.status === 'completed')
+              .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+            for (const oldRun of completed.slice(3)) {
+              await github.rest.actions.deleteWorkflowRun({
+                owner,
+                repo,
+                run_id: oldRun.id,
+              }).catch(() => {});
+            }
