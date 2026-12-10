@@ -67,6 +67,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -90,6 +91,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -105,6 +107,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.round
 import com.metrolist.shared.generated.resources.*
 import com.metrolist.shared.playlistimport.PlaylistImportProgressIndicator
+import com.metrolist.shared.settings.HomeFeedPreference
+import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.ui.LocalIsTv
 import com.metrolist.shared.ui.components.CollapsingTopAppBar
 import com.metrolist.shared.ui.components.ExpressiveSwitch
@@ -127,6 +131,7 @@ import com.metrolist.shared.ui.utils.DragScrollableColumn
 import com.metrolist.shared.ui.utils.desktopArrowScroll
 import com.metrolist.shared.ui.utils.segmentedGroupShape
 import com.metrolist.shared.utils.isPullToRefreshSupported
+import com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore
 import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.absoluteValue
@@ -567,6 +572,12 @@ private fun SettingsNavigationPane(
                 contentPadding = PaddingValues(bottom = bottomContentPadding),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                item("home_feed_preference") {
+                    HomeFeedPreferenceSection(
+                        compact = true,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                }
                 registry.rootGroups.filter { it.pages.isNotEmpty() }.forEach { group ->
                     item(group.title) {
                         Text(
@@ -627,6 +638,11 @@ private fun SettingsHomeList(
             )
         }
         if (query.isBlank()) {
+            item("home_feed_preference") {
+                HomeFeedPreferenceSection(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
             registry.rootGroups.filter { it.pages.isNotEmpty() }.forEach { group ->
                 item(group.title) {
                     SettingsRootGroup(group, registry, customPageIcons, onPageSelected)
@@ -646,6 +662,121 @@ private fun SettingsHomeList(
                     onResultSelected = onSearchResultSelected,
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeFeedPreferenceSection(
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+) {
+    val selectedPreference = Settings.shared.homeFeedPreference
+    val networkState by PlaybackNetworkStateStore.state.collectAsState()
+    val statusLabel =
+        when (selectedPreference) {
+            HomeFeedPreference.AUTO ->
+                if (networkState.connected) {
+                    "Auto • Online"
+                } else {
+                    "Auto • Offline"
+                }
+
+            HomeFeedPreference.ONLINE -> "Always online"
+            HomeFeedPreference.OFFLINE -> "Always offline"
+        }
+    val containerShape = RoundedCornerShape(20.dp)
+    Column(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .clip(containerShape)
+                .background(MaterialTheme.colorScheme.settingsRowContainerColor())
+                .padding(horizontal = 16.dp, vertical = if (compact) 12.dp else 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Home feed",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = statusLabel,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                    .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            HomeFeedPreference.entries.forEach { option ->
+                val selected = selectedPreference == option
+                val pillColor by animateColorAsState(
+                    targetValue =
+                        if (selected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            Color.Transparent
+                        },
+                    label = "homeFeedPreferencePill",
+                )
+                val textColor by animateColorAsState(
+                    targetValue =
+                        if (selected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    label = "homeFeedPreferenceText",
+                )
+                val pillShape = RoundedCornerShape(10.dp)
+                val label =
+                    when (option) {
+                        HomeFeedPreference.AUTO -> "Auto"
+                        HomeFeedPreference.ONLINE -> "Online"
+                        HomeFeedPreference.OFFLINE -> "Offline"
+                    }
+                Box(
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(pillShape)
+                            .background(pillColor)
+                            .focusOutline(pillShape)
+                            .selectable(
+                                selected = selected,
+                                role = Role.RadioButton,
+                                onClick = { Settings.shared.homeFeedPreference = option },
+                            ).testTag("settings_home_mode_${option.name.lowercase()}"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = textColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

@@ -262,6 +262,12 @@ import kotlin.reflect.KProperty0
 import kotlin.uuid.Uuid
 import com.russhwolf.settings.Settings as KmpSettings
 
+enum class HomeFeedPreference {
+    AUTO,
+    ONLINE,
+    OFFLINE,
+}
+
 class Settings(
     private val settings: KmpSettings,
 ) {
@@ -1014,6 +1020,7 @@ class Settings(
     var hiddenLibraryPlaylistsJson by preference("[]")
     var hiddenHomeItemsJson by preference(HiddenHomeItemsJsonKey, "[]")
 
+    var homeFeedPreference by preference(HomeFeedPreference.AUTO)
     var homeSectionVisibility by preference("")
     var lastHomePageJson by blobPreference("lastHomePageJson")
 

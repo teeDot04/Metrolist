@@ -49,6 +49,7 @@ import com.metrolist.shared.settings.AiSlopBlocklist
 import com.metrolist.shared.settings.BlockedContent
 import com.metrolist.shared.settings.HiddenHomeItems
 import com.metrolist.shared.settings.HomeContentFilter
+import com.metrolist.shared.settings.HomeFeedPreference
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.state.GlobalYouTube
 import com.metrolist.shared.state.GlobalYouTubeRepository
@@ -103,17 +104,8 @@ import kotlin.time.TimeSource
 enum class HomeFeedMode(
     val label: String,
 ) {
-    BOTH("Both"),
     OFFLINE("Offline"),
     ONLINE("Online"),
-    ;
-
-    fun next(): HomeFeedMode =
-        when (this) {
-            BOTH -> OFFLINE
-            OFFLINE -> ONLINE
-            ONLINE -> BOTH
-        }
 }
 
 private data class LocalHomeShelves(
@@ -284,7 +276,25 @@ class HomeViewModel(
 ) {
     val shelfCache = HomeShelfCache()
 
-    private val _feedMode = MutableStateFlow(HomeFeedMode.BOTH)
+    private val _localSpeedDialSeed = MutableStateFlow<Long?>(null)
+
+    private fun resolveFeedMode(
+        preference: HomeFeedPreference = Settings.shared.homeFeedPreference,
+        connected: Boolean = PlaybackNetworkStateStore.current.connected,
+    ): HomeFeedMode =
+        when (preference) {
+            HomeFeedPreference.AUTO -> if (connected) HomeFeedMode.ONLINE else HomeFeedMode.OFFLINE
+            HomeFeedPreference.ONLINE -> HomeFeedMode.ONLINE
+            HomeFeedPreference.OFFLINE -> HomeFeedMode.OFFLINE
+        }
+
+    private val resolvedFeedMode: StateFlow<HomeFeedMode> =
+        combine(
+            snapshotFlow { Settings.shared.homeFeedPreference }.distinctUntilChanged(),
+            PlaybackNetworkStateStore.state.map { it.connected }.distinctUntilChanged(),
+        ) { preference, connected ->
+            resolveFeedMode(preference, connected)
+        }.stateIn(scope, SharingStarted.Eagerly, resolveFeedMode())
 
     private val localShelvesFlow: Flow<LocalHomeShelves> =
         combine(
@@ -299,23 +309,35 @@ class HomeViewModel(
                 .map { songs -> songs.map { it.toSongItem() } }
                 .distinctUntilChanged(),
             BlockedContent.version,
-        ) { recentLocals, mostPlayedLocals, _ ->
+            _localSpeedDialSeed,
+        ) { recentLocals, mostPlayedLocals, _, localSeed ->
             val now = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
             val blocked = BlockedContent.snapshot()
             val filteredRecent = BlockedContent.filterSongs(recentLocals, blocked)
             val filteredMostPlayed = BlockedContent.filterSongs(mostPlayedLocals, blocked)
+            val speedDialPool =
+                if (localSeed != null) {
+                    filteredRecent.shuffled(Random(localSeed)).take(24)
+                } else {
+                    filteredRecent.take(24)
+                }
             LocalHomeShelves(
                 mixTitle = timeOfDayMixTitle(now),
                 mixSongs = buildTimeOfDayMix(filteredRecent, now),
                 recentlyAdded = filteredRecent.take(20),
                 mostPlayed = filteredMostPlayed,
-                speedDialLocalSongs = filteredRecent.take(24),
+                speedDialLocalSongs = speedDialPool,
             )
         }
 
     private val _uiState =
         MutableStateFlow(
-            HomeUiState(isLoading = true, isRestoringCache = true, speedDialSurprisePinned = Settings.shared.speedDialSurprisePinned),
+            HomeUiState(
+                feedMode = resolveFeedMode(),
+                isLoading = resolveFeedMode() == HomeFeedMode.ONLINE,
+                isRestoringCache = resolveFeedMode() == HomeFeedMode.ONLINE,
+                speedDialSurprisePinned = Settings.shared.speedDialSurprisePinned,
+            ),
         )
     val uiState: StateFlow<HomeUiState> =
         combine(
@@ -327,7 +349,7 @@ class HomeViewModel(
                     albums.mapTo(mutableSetOf()) { it.album.id }
                 }.distinctUntilChanged(),
             snapshotFlow { Settings.shared.hiddenHomeItemsJson }.map { HomeContentFilter(HiddenHomeItems.all()) },
-            _feedMode,
+            resolvedFeedMode,
             localShelvesFlow,
         ) { state, savedAlbumIds, homeFilter, feedMode, localShelves ->
             val filteredState =
@@ -340,12 +362,6 @@ class HomeViewModel(
                             },
                     ).withoutHiddenHomeItems(homeFilter)
 
-            val pinnedSpeedDial =
-                filteredState.speedDialItems.filter { it.id in filteredState.speedDialPinnedIds }
-            val onlineSpeedDialRecs =
-                filteredState.speedDialItems.filterNot {
-                    it.id in filteredState.speedDialPinnedIds || it.id.startsWith("local_")
-                }
             val visibleLocalMix = homeFilter.filterItems(localShelves.mixSongs)
             val visibleRecentLocal = homeFilter.filterItems(localShelves.recentlyAdded)
             val visibleMostPlayedLocal = homeFilter.filterItems(localShelves.mostPlayed)
@@ -353,8 +369,12 @@ class HomeViewModel(
 
             when (feedMode) {
                 HomeFeedMode.OFFLINE -> {
+                    val offlinePinnedSpeedDial =
+                        filteredState.speedDialItems.filter {
+                            it.id in filteredState.speedDialPinnedIds && it.isLocalHomeItem()
+                        }
                     val offlineSpeedDial =
-                        (pinnedSpeedDial + visibleSpeedDialLocals).distinctBy(::canonicalHomeItemId)
+                        (offlinePinnedSpeedDial + visibleSpeedDialLocals).distinctBy(::canonicalHomeItemId)
                     filteredState.copy(
                         feedMode = feedMode,
                         data = null,
@@ -374,6 +394,7 @@ class HomeViewModel(
                         albumCharts = emptyList(),
                         quickPicks = emptyList(),
                         speedDialItems = offlineSpeedDial,
+                        speedDialPinnedIds = offlinePinnedSpeedDial.map { it.id },
                         newReleases = emptyList(),
                         keepListening = emptyList(),
                         forgottenFavorites = emptyList(),
@@ -391,56 +412,38 @@ class HomeViewModel(
                     )
                 }
 
-                HomeFeedMode.BOTH -> {
-                    val blendedRecommendations =
-                        interleaveSpeedDialCandidates(visibleSpeedDialLocals, onlineSpeedDialRecs)
-                    val blendedSpeedDial =
-                        (pinnedSpeedDial + blendedRecommendations).distinctBy(::canonicalHomeItemId)
-                    val trimmedSections = filteredState.sections.filter(::isHighSignalOnlineSection)
-                    val trimmedData = filteredState.data?.filter(::isHighSignalOnlineSection)
-                    val hasImmediateLocal =
-                        blendedSpeedDial.isNotEmpty() ||
-                            visibleLocalMix.isNotEmpty() ||
-                            visibleRecentLocal.isNotEmpty() ||
-                            visibleMostPlayedLocal.isNotEmpty()
-                    filteredState.copy(
-                        feedMode = feedMode,
-                        isRestoringCache = if (hasImmediateLocal) false else filteredState.isRestoringCache,
-                        isLoading = if (hasImmediateLocal) false else filteredState.isLoading,
-                        data = trimmedData,
-                        sections = trimmedSections,
-                        communityPlaylist = emptyList(),
-                        similarRecommendations = emptyList(),
-                        moodsAndGenres = emptyList(),
-                        chipFeeds =
-                            filteredState.chipFeeds.map { feed ->
-                                feed.copy(sections = feed.sections.filter(::isHighSignalOnlineSection))
-                            },
-                        speedDialItems = blendedSpeedDial,
-                        localMixTitle = localShelves.mixTitle,
-                        localMixSongs = visibleLocalMix,
-                        recentlyAddedLocalSongs = visibleRecentLocal,
-                        mostPlayedLocalSongs = visibleMostPlayedLocal,
-                    )
-                }
-
                 HomeFeedMode.ONLINE -> {
+                    val onlinePinnedSpeedDial =
+                        filteredState.speedDialItems.filter {
+                            it.id in filteredState.speedDialPinnedIds && !it.isLocalHomeItem()
+                        }
+                    val onlineSpeedDialRecs =
+                        filteredState.speedDialItems.filterNot {
+                            it.id in filteredState.speedDialPinnedIds || it.isLocalHomeItem()
+                        }
                     val onlineSpeedDial =
-                        (pinnedSpeedDial + onlineSpeedDialRecs).distinctBy(::canonicalHomeItemId)
-                    val trimmedSections = filteredState.sections.filter(::isHighSignalOnlineSection)
-                    val trimmedData = filteredState.data?.filter(::isHighSignalOnlineSection)
+                        (onlinePinnedSpeedDial + onlineSpeedDialRecs).distinctBy(::canonicalHomeItemId)
+                    val trimmedSections = filteredState.sections.withoutLocalSections().filter(::isHighSignalOnlineSection)
+                    val trimmedData = filteredState.data?.withoutLocalSections()?.filter(::isHighSignalOnlineSection)
                     filteredState.copy(
                         feedMode = feedMode,
                         data = trimmedData,
+                        discoverySections = filteredState.discoverySections.withoutLocalSections(),
                         sections = trimmedSections,
+                        trending = filteredState.trending.withoutLocalSongs(),
+                        quickPicks = filteredState.quickPicks.withoutLocalSongs(),
+                        keepListening = filteredState.keepListening.withoutLocalSongs(),
+                        forgottenFavorites = filteredState.forgottenFavorites.withoutLocalSongs(),
+                        recentlyPlayed = filteredState.recentlyPlayed.withoutLocalSongs(),
                         communityPlaylist = emptyList(),
                         similarRecommendations = emptyList(),
                         moodsAndGenres = emptyList(),
                         chipFeeds =
                             filteredState.chipFeeds.map { feed ->
-                                feed.copy(sections = feed.sections.filter(::isHighSignalOnlineSection))
+                                feed.copy(sections = feed.sections.withoutLocalSections().filter(::isHighSignalOnlineSection))
                             },
                         speedDialItems = onlineSpeedDial,
+                        speedDialPinnedIds = onlinePinnedSpeedDial.map { it.id },
                         localMixTitle = localShelves.mixTitle,
                         localMixSongs = emptyList(),
                         recentlyAddedLocalSongs = emptyList(),
@@ -449,10 +452,6 @@ class HomeViewModel(
                 }
             }
         }.stateIn(scope, SharingStarted.Eagerly, _uiState.value)
-
-    fun cycleFeedMode() {
-        _feedMode.update { it.next() }
-    }
 
     @Volatile private var cachedAllContent: HomeUiState? = null
 
@@ -821,12 +820,14 @@ class HomeViewModel(
             }
 
             scope.launch {
-                PlaybackNetworkStateStore.state
-                    .map { it.connected }
+                combine(
+                    resolvedFeedMode,
+                    PlaybackNetworkStateStore.state.map { it.connected }.distinctUntilChanged(),
+                ) { mode, connected -> mode to connected }
                     .distinctUntilChanged()
                     .drop(1)
-                    .collect { connected ->
-                        if (connected) {
+                    .collect { (mode, connected) ->
+                        if (mode == HomeFeedMode.ONLINE && connected) {
                             val selectedChip = _uiState.value.selectedChip?.takeUnless { Settings.shared.hidePodcasts && it.isPodcastChip }
                             loadHomeData(
                                 params = selectedChip?.params,
@@ -922,7 +923,7 @@ class HomeViewModel(
         loadJob?.cancel()
         loadJob =
             scope.launch(Dispatchers.Default) {
-                if (!PlaybackNetworkStateStore.current.connected) {
+                if (!PlaybackNetworkStateStore.current.connected || resolvedFeedMode.value == HomeFeedMode.OFFLINE) {
                     _uiState.update(HomeUiState::asOfflineSnapshot)
                     scope.launch { onComplete() }
                     return@launch
@@ -1079,9 +1080,9 @@ class HomeViewModel(
                                             .flatMap { it.items.filterIsInstance<PlaylistItem>() }
                                     }
                             ).distinctBy { it.id }
-                        val localQuickPicks = quickPicksDeferred.await().map { it.toSongItem() }
-                        val localForgottenFavorites = forgottenFavoritesDeferred.await().map { it.toSongItem() }
-                        val localKeepListening = keepListeningDeferred.await().map { it.toSongItem() }
+                        val localQuickPicks = quickPicksDeferred.await().map { it.toSongItem() }.withoutLocalSongs()
+                        val localForgottenFavorites = forgottenFavoritesDeferred.await().map { it.toSongItem() }.withoutLocalSongs()
+                        val localKeepListening = keepListeningDeferred.await().map { it.toSongItem() }.withoutLocalSongs()
                         if (!isCurrentHomeLibraryRevision(userPlaylistsSnapshot.revision, librarySnapshotRevision)) {
                             userPlaylistsSnapshot = fetchUserPlaylists()
                             userPlaylists = userPlaylistsSnapshot.playlists
@@ -1237,9 +1238,10 @@ class HomeViewModel(
                                 recentlyPlayed = emptyList(),
                             )
                         val pinnedSpeedDial = if (isFiltered) emptyList() else localSpeedDial
+                        val onlinePinnedSpeedDial = pinnedSpeedDial.filterNot { it.toYTItem().isLocalHomeItem() }
                         val speedDialCandidates =
                             newSpeedDialPool
-                                ?.let { selectSpeedDialRecommendations(it, baseState, shuffleSeed, pinnedSpeedDial) }
+                                ?.let { selectSpeedDialRecommendations(it, baseState, shuffleSeed, onlinePinnedSpeedDial) }
                                 .orEmpty()
                         if (newSpeedDialPool != null) {
                             speedDialPool = newSpeedDialPool
@@ -1423,7 +1425,7 @@ class HomeViewModel(
     }
 
     fun loadMoreSections() {
-        if (_feedMode.value == HomeFeedMode.OFFLINE) return
+        if (resolvedFeedMode.value == HomeFeedMode.OFFLINE) return
         val continuation = _uiState.value.continuation
         if (!paginationInProgress.compareAndSet(false, true)) return
         if (continuation == null) {
@@ -1639,12 +1641,14 @@ class HomeViewModel(
                     .quickPicks()
                     .first()
                     .map { it.toSongItem() }
+                    .withoutLocalSongs()
             val localForgottenFavorites =
                 database
                     .dao()
                     .forgottenFavorites()
                     .first()
                     .map { it.toSongItem() }
+                    .withoutLocalSongs()
             val quickPicks =
                 if (Settings.shared.useLocalHomeRecommendations && !isFiltered) {
                     classicQuickPicks(localQuickPicks, localForgottenFavorites, heardInShortsIds).ifEmpty { apiQuickPicks }
@@ -1888,8 +1892,12 @@ class HomeViewModel(
     private fun String.canonicalPlaylistId(): String = removePrefix("VL")
 
     fun refresh(onComplete: () -> Unit) {
-        if (_feedMode.value == HomeFeedMode.OFFLINE) {
-            onComplete()
+        if (resolvedFeedMode.value == HomeFeedMode.OFFLINE) {
+            _localSpeedDialSeed.value = Random.nextLong()
+            scope.launch {
+                delay(150)
+                onComplete()
+            }
             return
         }
         chipContentCache = emptyMap()
@@ -2238,7 +2246,7 @@ class HomeViewModel(
                         Settings.shared.shouldShowHomeSection(key, title, legacyKey)
                     },
                 isExcluded = {
-                    filter.hides(it) || BlockedContent.isBlocked(it, blocks) ||
+                    it.isLocalHomeItem() || filter.hides(it) || BlockedContent.isBlocked(it, blocks) ||
                         (it is PlaylistItem && canonicalHomeItemId(it) in userPlaylistIds)
                 },
             )
@@ -2358,7 +2366,7 @@ class HomeViewModel(
 
     @Serializable
     data class HomeUiState(
-        @Transient val feedMode: HomeFeedMode = HomeFeedMode.BOTH,
+        @Transient val feedMode: HomeFeedMode = HomeFeedMode.ONLINE,
         @Transient val localMixTitle: String = timeOfDayMixTitle(),
         @Transient val localMixSongs: List<SongItem> = emptyList(),
         @Transient val recentlyAddedLocalSongs: List<SongItem> = emptyList(),
@@ -3051,21 +3059,15 @@ private fun buildTimeOfDayMix(
     return localSongs.shuffled(Random(seed)).take(limit)
 }
 
-private fun interleaveSpeedDialCandidates(
-    localSongs: List<SongItem>,
-    onlineItems: List<YTItem>,
-): List<YTItem> {
-    if (localSongs.isEmpty()) return onlineItems
-    if (onlineItems.isEmpty()) return localSongs
-    val result = ArrayList<YTItem>(localSongs.size + onlineItems.size)
-    val localIter = localSongs.iterator()
-    val onlineIter = onlineItems.iterator()
-    while (localIter.hasNext() || onlineIter.hasNext()) {
-        if (localIter.hasNext()) result += localIter.next()
-        if (onlineIter.hasNext()) result += onlineIter.next()
+private fun YTItem.isLocalHomeItem(): Boolean = id.startsWith("local_") || (this is SongItem && isLocal)
+
+private fun List<SongItem>.withoutLocalSongs(): List<SongItem> = filterNot(YTItem::isLocalHomeItem)
+
+private fun List<HomeSection>.withoutLocalSections(): List<HomeSection> =
+    mapNotNull { section ->
+        val items = section.items.filterNot(YTItem::isLocalHomeItem)
+        section.copy(items = items).takeIf { items.isNotEmpty() }
     }
-    return result
-}
 
 private fun isHighSignalOnlineSection(section: HomeSection): Boolean {
     if (section.isQuickPicksSection()) return true

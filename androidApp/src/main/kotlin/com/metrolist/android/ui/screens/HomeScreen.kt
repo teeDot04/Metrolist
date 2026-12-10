@@ -47,7 +47,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -125,7 +124,9 @@ import com.metrolist.shared.generated.resources.player_not_ready
 import com.metrolist.shared.generated.resources.recognize_music
 import com.metrolist.shared.generated.resources.refresh
 import com.metrolist.shared.generated.resources.refreshing
+import com.metrolist.shared.generated.resources.show_more
 import com.metrolist.shared.generated.resources.shuffle
+import com.metrolist.shared.generated.resources.speed_dial
 import com.metrolist.shared.generated.resources.try_again
 import com.metrolist.shared.generated.resources.unpin_from_speed_dial
 import com.metrolist.shared.model.BrowseItem
@@ -249,7 +250,7 @@ fun HomeScreen(
         }
 
     val miniPlayerInset = LocalMiniPlayerBottomInset.current
-    val enablePullToRefresh = !isTv && uiState.feedMode != HomeFeedMode.OFFLINE
+    val enablePullToRefresh = !isTv
     val topPadding = tabContentTopPadding()
 
     val initialTvFocusRequester = remember { FocusRequester() }
@@ -285,28 +286,10 @@ fun HomeScreen(
         )
     }
 
-    val hasLocalShelves =
-        uiState.localMixSongs.isNotEmpty() ||
-            uiState.recentlyAddedLocalSongs.isNotEmpty() ||
-            uiState.mostPlayedLocalSongs.isNotEmpty()
-    val hasOnlineShelves =
-        uiState.quickPicks.isNotEmpty() ||
-            uiState.keepListening.isNotEmpty() ||
-            uiState.forgottenFavorites.isNotEmpty() ||
-            uiState.newReleases.isNotEmpty() ||
-            uiState.trending.isNotEmpty() ||
-            uiState.albumCharts.isNotEmpty() ||
-            uiState.recapPlaylists.isNotEmpty() ||
-            uiState.podcasts.isNotEmpty() ||
-            uiState.sections.any { it.items.isNotEmpty() } ||
-            uiState.chipFeeds.any { feed -> feed.sections.any { it.items.isNotEmpty() } }
-
-    val renderOfflineFeed =
-        uiState.feedMode == HomeFeedMode.OFFLINE ||
-            (uiState.feedMode == HomeFeedMode.BOTH && isOffline && hasLocalShelves && !hasOnlineShelves)
+    val renderOfflineFeed = uiState.feedMode == HomeFeedMode.OFFLINE
 
     val homeContent: @Composable () -> Unit = {
-        val sharedText = homeContentText().copy(speedDial = "")
+        val sharedText = homeContentText()
         if (renderOfflineFeed) {
             OfflineHomeFeed(
                 uiState = uiState,
@@ -319,11 +302,21 @@ fun HomeScreen(
                 currentSongId = currentSong.value?.id,
                 playLabel = playText,
                 shuffleLabel = shuffleText,
-                onCycleMode = viewModel.shared::cycleFeedMode,
                 onOpenLibrary = { onNavigateToLibrary(null) },
                 onSpeedDialItemClick = { item ->
                     if (item is SongItem) {
-                        playSong(item, playerConnection, scope)
+                        val connection = playerConnection
+                        if (connection == null) {
+                            Toast.makeText(context, playerNotReadyText, Toast.LENGTH_SHORT).show()
+                        } else {
+                            val dialSongs = uiState.speedDialItems.take(8).filterIsInstance<SongItem>()
+                            val startIndex = dialSongs.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+                            if (dialSongs.isNotEmpty()) {
+                                connection.playQueue(dialSongs, startIndex, queueTitle = sharedText.speedDial, finite = true)
+                            } else {
+                                playSong(item, playerConnection, scope)
+                            }
+                        }
                     } else {
                         onHomeItemClick(item)
                     }
@@ -379,8 +372,15 @@ fun HomeScreen(
                 onItemClick = onHomeItemClick,
                 onSpeedDialItemClick = { item ->
                     if (item is SongItem) {
-                        if (isOffline || item.id.startsWith("local_")) {
-                            playSong(item, playerConnection, scope)
+                        if (isOffline || item.isLocal || item.id.startsWith("local_")) {
+                            val dialSongs = uiState.speedDialItems.filterIsInstance<SongItem>().filter(isHomeItemEnabled)
+                            val startIndex = dialSongs.indexOfFirst { it.id == item.id }
+                            val connection = playerConnection
+                            if (connection != null && startIndex >= 0) {
+                                connection.playQueue(dialSongs, startIndex, queueTitle = sharedText.speedDial, finite = true)
+                            } else {
+                                playSong(item, playerConnection, scope)
+                            }
                         } else {
                             playerConnection?.startRadio(item)
                         }
@@ -391,6 +391,14 @@ fun HomeScreen(
                 onItemLongClick = { selectedMenuItem = it },
                 onShuffleSongs = { songs -> playerConnection?.shuffleQueue(songs, queueTitle = sharedText.shuffle) },
                 onPlaySongs = { songs -> playerConnection?.playQueue(songs, queueTitle = sharedText.quickPicks) },
+                onPlayShelfSongs = { shelfSongs, startIndex, shelfTitle ->
+                    val connection = playerConnection
+                    if (connection == null) {
+                        Toast.makeText(context, playerNotReadyText, Toast.LENGTH_SHORT).show()
+                    } else {
+                        connection.playQueue(shelfSongs, startIndex, queueTitle = shelfTitle, finite = true)
+                    }
+                },
                 onLibraryClick = onNavigateToLibrary,
                 onLocalShelfClick = onNavigateToHomeSection,
                 onArtistClick = { artistId -> onNavigateToArtist(artistId) },
@@ -402,7 +410,6 @@ fun HomeScreen(
                 currentSongId = remember(currentSong) { derivedStateOf { currentSong.value?.id } },
                 isPlaying = isPlaying,
                 speedDialSurpriseAtEndOfFirstPage = true,
-                topHeaderLeading = { HomeFeedModePill(mode = uiState.feedMode, onCycleMode = viewModel.shared::cycleFeedMode) },
                 listState = listState,
                 contentPadding =
                     PaddingValues(
@@ -468,7 +475,7 @@ fun HomeScreen(
                         }
 
                         else -> {
-                            if (uiState.feedMode == HomeFeedMode.BOTH || uiState.feedMode == HomeFeedMode.ONLINE) {
+                            if (uiState.feedMode == HomeFeedMode.ONLINE) {
                                 item(key = "wrapped_card") {
                                     WrappedHomeCard(
                                         onClick = onNavigateToWrapped,
@@ -576,32 +583,6 @@ fun HomeScreen(
     }
 }
 
-@Composable
-private fun HomeFeedModePill(
-    mode: HomeFeedMode,
-    onCycleMode: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    FilterChip(
-        selected = mode != HomeFeedMode.BOTH,
-        onClick = onCycleMode,
-        label = { Text(mode.label) },
-        leadingIcon = {
-            Icon(
-                imageVector =
-                    when (mode) {
-                        HomeFeedMode.BOTH -> MetrolistIcons.AutoMirrored.Rounded.QueueMusic
-                        HomeFeedMode.OFFLINE -> MetrolistIcons.Outlined.Download
-                        HomeFeedMode.ONLINE -> MetrolistIcons.AutoMirrored.Outlined.TrendingUp
-                    },
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-            )
-        },
-        modifier = modifier.testTag("home_feed_mode_chip"),
-    )
-}
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun OfflineHomeFeed(
@@ -611,7 +592,6 @@ private fun OfflineHomeFeed(
     currentSongId: String?,
     playLabel: String,
     shuffleLabel: String,
-    onCycleMode: () -> Unit,
     onOpenLibrary: () -> Unit,
     onSpeedDialItemClick: (YTItem) -> Unit,
     onSongClick: (List<SongItem>, Int, String) -> Unit,
@@ -637,8 +617,6 @@ private fun OfflineHomeFeed(
     ) {
         item(key = "offline_speed_dial_grid") {
             OfflineSpeedDialSection(
-                mode = uiState.feedMode,
-                onCycleMode = onCycleMode,
                 items = speedDialCandidates,
                 pinnedIds = uiState.speedDialPinnedIds.toSet(),
                 shuffleLabel = shuffleLabel,
@@ -739,8 +717,6 @@ private fun OfflineHomeFeed(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun OfflineSpeedDialSection(
-    mode: HomeFeedMode,
-    onCycleMode: () -> Unit,
     items: List<YTItem>,
     pinnedIds: Set<String>,
     shuffleLabel: String,
@@ -756,20 +732,27 @@ private fun OfflineSpeedDialSection(
                 .fillMaxWidth()
                 .widthIn(max = 600.dp)
                 .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onOpenLibrary)
+                    .padding(vertical = 4.dp)
+                    .testTag("speed_dial_open_library_button"),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            HomeFeedModePill(mode = mode, onCycleMode = onCycleMode)
-            Spacer(modifier = Modifier.weight(1f))
-            IconButton(
-                onClick = onOpenLibrary,
-                modifier = Modifier.size(36.dp).testTag("speed_dial_open_library_button"),
-            ) {
-                ChevronRightIcon(contentDescription = "Open library")
-            }
+            Text(
+                text = stringResource(Res.string.speed_dial),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            ChevronRightIcon(contentDescription = stringResource(Res.string.show_more))
         }
 
         val tiles: List<YTItem?> =
