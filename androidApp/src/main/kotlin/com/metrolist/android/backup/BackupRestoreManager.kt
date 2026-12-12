@@ -18,7 +18,7 @@ import androidx.room3.Room
 import androidx.room3.exclusiveTransaction
 import androidx.room3.useReaderConnection
 import androidx.room3.useWriterConnection
-import androidx.sqlite.driver.AndroidSQLiteDriver
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import com.metrolist.shared.backup.BACKUP_DATABASE_ENTRY
 import com.metrolist.shared.backup.BACKUP_MANIFEST_ENTRY
 import com.metrolist.shared.backup.BACKUP_SETTINGS_ENTRY
@@ -129,7 +129,7 @@ internal suspend fun MusicDatabase.createRoomDatabaseSnapshot(
                 }
             }
         }
-        AndroidSQLiteDriver().open(destination.path).use(::checkpointBackupDatabase)
+        BundledSQLiteDriver().open(destination.path).use(::checkpointBackupDatabase)
     } catch (error: Throwable) {
         destination.delete()
         throw error
@@ -372,7 +372,7 @@ class BackupRestoreManager(
                                     null,
                                     SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
                                 ).use(::checkBackupTriggers)
-                            AndroidSQLiteDriver().open(stagedDb.path).use(::checkpointBackupDatabase)
+                            BundledSQLiteDriver().open(stagedDb.path).use(::checkpointBackupDatabase)
                             requireBackupSize(stagedDb.length(), BackupArchiveLimits.DATABASE_BYTES)
                         }
                         val backupMetadata = readDatabaseMetadata(stagedDb)
@@ -394,7 +394,7 @@ class BackupRestoreManager(
                         }
                         restoreStage = RestoreStage.VALIDATING_DATABASE
                         validateRestoredDatabase(stagedDb)
-                        AndroidSQLiteDriver().open(stagedDb.path).use(::invalidateRestoredDataRepairs)
+                        BundledSQLiteDriver().open(stagedDb.path).use(::invalidateRestoredDataRepairs)
                     }
 
                     restoreStage = RestoreStage.INSTALLING_DATABASE
@@ -485,7 +485,7 @@ class BackupRestoreManager(
         val converted = File(context.cacheDir, "converted-$BACKUP_DATABASE_ENTRY")
         try {
             createDatabaseSnapshot(current, converted)
-            AndroidSQLiteDriver().open(converted.path).use { copyLegacyBackupTables(it, legacy.absolutePath, legacyVersion) }
+            BundledSQLiteDriver().open(converted.path).use { copyLegacyBackupTables(it, legacy.absolutePath, legacyVersion) }
             check(readDatabaseVersion(converted) == DATABASE_VERSION) { "Legacy database conversion failed" }
             converted.copyTo(legacy, overwrite = true)
         } finally {
@@ -509,7 +509,7 @@ class BackupRestoreManager(
     private suspend fun validateRestoredDatabase(file: File) {
         val reference = File.createTempFile("restore-schema-", ".db", context.cacheDir)
         try {
-            validateAndMigrateBackupDatabase(file.path, reference.path, AndroidSQLiteDriver()) { path ->
+            validateAndMigrateBackupDatabase(file.path, reference.path, BundledSQLiteDriver()) { path ->
                 Room.databaseBuilder<MusicDatabase>(context = context, name = path)
             }
         } finally {

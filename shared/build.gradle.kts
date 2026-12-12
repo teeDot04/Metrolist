@@ -454,6 +454,7 @@ kotlin {
                 implementation(libs.androidx.core.ktx)
                 implementation(libs.browser)
                 api(libs.room.runtime)
+                api(libs.sqlite.bundled)
                 implementation(libs.coil.network.okhttp)
                 implementation(libs.ktor.client.okhttp)
                 implementation(libs.ktor.server.cio)
