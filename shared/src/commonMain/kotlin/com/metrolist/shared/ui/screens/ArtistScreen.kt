@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
@@ -70,7 +69,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -97,11 +95,9 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -122,7 +118,6 @@ import com.metrolist.shared.constants.CarouselItemSpacing
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.about
 import com.metrolist.shared.generated.resources.action_like
-import com.metrolist.shared.generated.resources.album_type
 import com.metrolist.shared.generated.resources.artist_actions
 import com.metrolist.shared.generated.resources.artist_latest_release
 import com.metrolist.shared.generated.resources.artist_play_all
@@ -144,7 +139,6 @@ import com.metrolist.shared.generated.resources.show_less
 import com.metrolist.shared.generated.resources.show_more
 import com.metrolist.shared.generated.resources.shuffle
 import com.metrolist.shared.generated.resources.song_count
-import com.metrolist.shared.generated.resources.songs
 import com.metrolist.shared.generated.resources.subscribe
 import com.metrolist.shared.generated.resources.subscribed
 import com.metrolist.shared.generated.resources.top_tracks
@@ -207,6 +201,7 @@ import com.metrolist.shared.utils.isPullToRefreshSupported
 import com.metrolist.shared.utils.monthlyAudienceText
 import com.metrolist.shared.utils.parseAudienceCount
 import com.metrolist.shared.utils.withoutPlaybackCountLabel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -251,6 +246,8 @@ fun ArtistScreen(
     isSubscribed: Boolean = false,
     subscribeSuccessCount: Int = 0,
     showSubscribe: Boolean = false,
+    showMix: Boolean = true,
+    offlineLocalOnly: Boolean = false,
     onSubscribeClick: () -> Unit = {},
     onUnblockClick: () -> Unit = {},
     description: String? = artist?.description,
@@ -269,6 +266,7 @@ fun ArtistScreen(
         ArtistScreenLayout(
             isLoading = isLoading,
             hasContent = artist != null,
+            offlineLocalOnly = offlineLocalOnly,
             errorMessage = errorMessage,
             onRefresh = onRefresh,
             onBackClick = onBackClick,
@@ -305,6 +303,8 @@ fun ArtistScreen(
                 isSubscribed = isSubscribed,
                 subscribeSuccessCount = subscribeSuccessCount,
                 showSubscribe = showSubscribe,
+                showMix = showMix,
+                offlineLocalOnly = offlineLocalOnly,
                 onSubscribeClick = onSubscribeClick,
                 onUnblockClick = onUnblockClick,
                 description = description,
@@ -323,6 +323,7 @@ fun ArtistScreen(
 private fun ArtistScreenLayout(
     isLoading: Boolean,
     hasContent: Boolean,
+    offlineLocalOnly: Boolean,
     errorMessage: String?,
     onRefresh: () -> Unit,
     onBackClick: (() -> Unit)?,
@@ -330,7 +331,7 @@ private fun ArtistScreenLayout(
     content: @Composable () -> Unit,
 ) {
     Column(modifier.fillMaxSize()) {
-        if (hasContent && errorMessage != null) {
+        if (hasContent && errorMessage != null && !offlineLocalOnly) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp).windowInsetsPadding(WindowInsets.statusBars),
                 verticalAlignment = Alignment.CenterVertically,
@@ -370,12 +371,17 @@ private fun ArtistScreenLayout(
 
         if (isPullToRefreshSupported) {
             var userRefreshing by remember { mutableStateOf(false) }
-            val isLoadingNow by rememberUpdatedState(isLoading && hasContent)
-            LaunchedEffect(userRefreshing) {
+            val isLoadingNow by rememberUpdatedState(isLoading && hasContent && !offlineLocalOnly)
+            LaunchedEffect(userRefreshing, offlineLocalOnly) {
                 if (!userRefreshing) return@LaunchedEffect
-                withTimeoutOrNull(1_500L) { snapshotFlow { isLoadingNow }.first { it } }
-                snapshotFlow { isLoadingNow }.first { !it }
-                userRefreshing = false
+                if (offlineLocalOnly) {
+                    delay(150L)
+                    userRefreshing = false
+                } else {
+                    withTimeoutOrNull(1_500L) { snapshotFlow { isLoadingNow }.first { it } }
+                    snapshotFlow { isLoadingNow }.first { !it }
+                    userRefreshing = false
+                }
             }
             val refreshState = rememberPullToRefreshState()
             PullToRefreshBox(
@@ -439,6 +445,8 @@ private fun ArtistScreenContent(
     isSubscribed: Boolean = false,
     subscribeSuccessCount: Int = 0,
     showSubscribe: Boolean = false,
+    showMix: Boolean = true,
+    offlineLocalOnly: Boolean = false,
     onSubscribeClick: () -> Unit = {},
     onUnblockClick: () -> Unit = {},
     description: String? = artist.description,
@@ -449,9 +457,9 @@ private fun ArtistScreenContent(
 ) {
     val page = remember(sections, sectionBrowseIds) { ArtistPageResult(sections, sectionBrowseIds) }
     val loadingText = stringResource(Res.string.loading)
-    val topTracksSection = remember(page) { page.topTracksSection }
-    val videoSections = remember(page) { page.videoSections }
-    val librarySection = remember(page) { page.librarySection }
+    val topTracksSection = remember(page, offlineLocalOnly) { if (offlineLocalOnly) null else page.topTracksSection }
+    val videoSections = remember(page, offlineLocalOnly) { if (offlineLocalOnly) emptySet() else page.videoSections }
+    val librarySection = remember(page, offlineLocalOnly) { if (offlineLocalOnly) null else page.librarySection }
     val isTv = LocalIsTv.current
     val contentFocusRequester = remember { FocusRequester() }
     val contentFocus = if (isTv) Modifier.focusRequester(contentFocusRequester).focusGroup() else Modifier
@@ -541,6 +549,7 @@ private fun ArtistScreenContent(
                     isSubscribed = isSubscribed,
                     subscribeSuccessCount = subscribeSuccessCount,
                     showSubscribe = showSubscribe,
+                    showMix = showMix,
                     onMenuClick = onMenuClick,
                     onTitleBottom = { titleBottom.floatValue = it },
                     onPlayAllClick = onPlayAllClick,
@@ -559,6 +568,7 @@ private fun ArtistScreenContent(
             } else {
                 renderArtistSections(
                     artistId = artist.id,
+                    offlineLocalOnly = offlineLocalOnly,
                     topTracksSection = topTracksSection,
                     videoSections = videoSections,
                     librarySection = librarySection,
@@ -762,6 +772,7 @@ private fun ArtistLoadingSections(
 
 private fun LazyListScope.renderArtistSections(
     artistId: String,
+    offlineLocalOnly: Boolean,
     topTracksSection: String?,
     videoSections: Set<String>,
     librarySection: String?,
@@ -786,11 +797,11 @@ private fun LazyListScope.renderArtistSections(
     isMedium: Boolean = false,
     about: (LazyListScope.() -> Unit)? = null,
 ) {
-    val aboutBefore = librarySection
+    val aboutBefore = if (offlineLocalOnly) null else librarySection
     sections.forEach { (title, items) ->
         if (title == aboutBefore) about?.invoke(this)
         if (items.isNotEmpty() && title != "header") {
-            val browseTarget = sectionBrowseIds[title]
+            val browseTarget = if (offlineLocalOnly) null else sectionBrowseIds[title]
             val browseId = browseTarget?.first
             val onBrowse = if (items.isVideoShelf(allowUntypedSongs = title in videoSections)) onVideoSectionClick else onSectionClick
             item(key = "section_$title", contentType = "section") {
@@ -798,8 +809,8 @@ private fun LazyListScope.renderArtistSections(
                     Column(modifier = Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth().padding(top = 15.dp)) {
                         val sectionTitle =
                             when {
-                                title == "latest_release" -> stringResource(Res.string.artist_latest_release)
-                                title == topTracksSection -> stringResource(Res.string.top_tracks)
+                                !offlineLocalOnly && title == "latest_release" -> stringResource(Res.string.artist_latest_release)
+                                !offlineLocalOnly && title == topTracksSection -> stringResource(Res.string.top_tracks)
                                 else -> title
                             }
                         SectionTitle(
@@ -820,16 +831,17 @@ private fun LazyListScope.renderArtistSections(
                         ArtistSectionContent(
                             sectionKey = "$artistId:$title",
                             items = items,
+                            offlineLocalOnly = offlineLocalOnly,
                             currentSongId = currentSongId,
                             isPlaying = isPlaying,
-                            isLatestRelease = title == "latest_release",
+                            isLatestRelease = !offlineLocalOnly && title == "latest_release",
                             songRows = if (title == topTracksSection) 5 else 4,
-                            isTopTracks = title == topTracksSection,
-                            isLibrary = title == librarySection,
-                            isVideo = title in videoSections,
+                            isTopTracks = !offlineLocalOnly && title == topTracksSection,
+                            isLibrary = !offlineLocalOnly && title == librarySection,
+                            isVideo = !offlineLocalOnly && title in videoSections,
                             onItemsVisible = onItemsVisible,
                             continuationContent =
-                                if (title in loadableSections && sectionContinuation != null) {
+                                if (!offlineLocalOnly && title in loadableSections && sectionContinuation != null) {
                                     { sectionContinuation(title) }
                                 } else {
                                     null
@@ -864,6 +876,7 @@ private fun ArtistHeader(
     isSubscribed: Boolean,
     subscribeSuccessCount: Int,
     showSubscribe: Boolean,
+    showMix: Boolean,
     onMenuClick: (() -> Unit)?,
     onTitleBottom: (Float) -> Unit,
     onPlayAllClick: () -> Unit,
@@ -889,6 +902,7 @@ private fun ArtistHeader(
                 isSubscribed = isSubscribed,
                 subscribeSuccessCount = subscribeSuccessCount,
                 showSubscribe = showSubscribe,
+                showMix = showMix,
                 onPlayAllClick = onPlayAllClick,
                 onShuffleClick = onShuffleClick,
                 onMixClick = onMixClick,
@@ -1024,6 +1038,7 @@ private fun ArtistHeaderDetails(
     isSubscribed: Boolean,
     subscribeSuccessCount: Int,
     showSubscribe: Boolean,
+    showMix: Boolean,
     onPlayAllClick: () -> Unit,
     onShuffleClick: () -> Unit,
     onMixClick: () -> Unit,
@@ -1084,6 +1099,7 @@ private fun ArtistHeaderDetails(
             isSubscribed = isSubscribed,
             subscribeSuccessCount = subscribeSuccessCount,
             showSubscribe = showSubscribe,
+            showMix = showMix,
             unblockPadding = if (isWide) 20.dp else 14.dp,
             onPlayAllClick = onPlayAllClick,
             onShuffleClick = onShuffleClick,
@@ -1106,6 +1122,7 @@ private fun ArtistActionRow(
     isSubscribed: Boolean,
     subscribeSuccessCount: Int,
     showSubscribe: Boolean,
+    showMix: Boolean,
     unblockPadding: Dp,
     onPlayAllClick: () -> Unit,
     onShuffleClick: () -> Unit,
@@ -1147,6 +1164,7 @@ private fun ArtistActionRow(
                             subscribeLabelWidth = textMeasurer.measure(subscribeLabel, textStyle).size.width,
                             radioLabelWidth = textMeasurer.measure(radioLabel, textStyle).size.width,
                             showSubscribe = showSubscribe,
+                            showMix = showMix,
                         )
                     }
                 if (isPlaceholder) {
@@ -1158,7 +1176,9 @@ private fun ArtistActionRow(
                             ArtistPlaceholderBlock(Modifier.width(widths.subscribeWidth).height(rowHeight), CircleShape)
                             Spacer(Modifier.width(widths.separation))
                         }
-                        ArtistPlaceholderBlock(Modifier.width(widths.radioWidth).height(rowHeight), MaterialTheme.shapes.small)
+                        if (showMix) {
+                            ArtistPlaceholderBlock(Modifier.width(widths.radioWidth).height(rowHeight), MaterialTheme.shapes.small)
+                        }
                         ArtistPlaceholderBlock(Modifier.width(widths.shuffleWidth).height(rowHeight), MaterialTheme.shapes.small)
                         ArtistPlaceholderBlock(Modifier.width(widths.playWidth).height(rowHeight), MaterialTheme.shapes.small)
                     }
@@ -1207,41 +1227,68 @@ private fun ArtistActionRow(
                                 menuContent = {},
                             )
                         }
-                        listOf(radioLabel, shuffleLabel).forEachIndexed { index, label ->
-                            val onClick = if (index == 0) onMixClick else onShuffleClick
-                            val showLabel = index == 0 && widths.labelRadio
+                        if (showMix) {
+                            listOf(radioLabel, shuffleLabel).forEachIndexed { index, label ->
+                                val onClick = if (index == 0) onMixClick else onShuffleClick
+                                val showLabel = index == 0 && widths.labelRadio
+                                customItem(
+                                    buttonGroupContent = {
+                                        val interactionSource = remember { MutableInteractionSource() }
+                                        val shapes =
+                                            if (index == 0) {
+                                                ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                            } else {
+                                                ButtonGroupDefaults.connectedMiddleButtonShapes()
+                                            }
+                                        FilledTonalButton(
+                                            onClick = onClick,
+                                            interactionSource = interactionSource,
+                                            modifier =
+                                                Modifier
+                                                    .animateWidth(interactionSource, 12.dp)
+                                                    .width(if (index == 0) widths.radioWidth else widths.shuffleWidth)
+                                                    .height(rowHeight),
+                                            shapes = ButtonDefaults.shapes(shape = shapes.shape, pressedShape = shapes.pressedShape),
+                                            contentPadding = PaddingValues(horizontal = if (showLabel) 12.dp else 0.dp),
+                                        ) {
+                                            Icon(
+                                                if (index == 0) MetrolistIcons.Outlined.Sensors else MetrolistIcons.Rounded.Shuffle,
+                                                if (showLabel) null else label,
+                                                Modifier.size(24.dp),
+                                            )
+                                            if (showLabel) {
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(label, style = textStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                    },
+                                    menuContent = { DropdownMenuItem(text = { Text(label) }, onClick = onClick) },
+                                )
+                            }
+                        } else {
                             customItem(
                                 buttonGroupContent = {
                                     val interactionSource = remember { MutableInteractionSource() }
-                                    val shapes =
-                                        if (index == 0) {
-                                            ButtonGroupDefaults.connectedLeadingButtonShapes()
-                                        } else {
-                                            ButtonGroupDefaults.connectedMiddleButtonShapes()
-                                        }
+                                    val shapes = ButtonGroupDefaults.connectedLeadingButtonShapes()
                                     FilledTonalButton(
-                                        onClick = onClick,
+                                        onClick = onShuffleClick,
                                         interactionSource = interactionSource,
                                         modifier =
                                             Modifier
                                                 .animateWidth(interactionSource, 12.dp)
-                                                .width(if (index == 0) widths.radioWidth else widths.shuffleWidth)
+                                                .width(widths.shuffleWidth)
                                                 .height(rowHeight),
                                         shapes = ButtonDefaults.shapes(shape = shapes.shape, pressedShape = shapes.pressedShape),
-                                        contentPadding = PaddingValues(horizontal = if (showLabel) 12.dp else 0.dp),
+                                        contentPadding = PaddingValues(0.dp),
                                     ) {
                                         Icon(
-                                            if (index == 0) MetrolistIcons.Outlined.Sensors else MetrolistIcons.Rounded.Shuffle,
-                                            if (showLabel) null else label,
+                                            MetrolistIcons.Rounded.Shuffle,
+                                            shuffleLabel,
                                             Modifier.size(24.dp),
                                         )
-                                        if (showLabel) {
-                                            Spacer(Modifier.width(8.dp))
-                                            Text(label, style = textStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
                                     }
                                 },
-                                menuContent = { DropdownMenuItem(text = { Text(label) }, onClick = onClick) },
+                                menuContent = { DropdownMenuItem(text = { Text(shuffleLabel) }, onClick = onShuffleClick) },
                             )
                         }
                         customItem(
@@ -1302,6 +1349,7 @@ private fun ArtistUnblockButton(
 private fun ArtistSectionContent(
     sectionKey: String,
     items: List<YTItem>,
+    offlineLocalOnly: Boolean,
     currentSongId: String?,
     isPlaying: Boolean,
     isLatestRelease: Boolean,
@@ -1332,7 +1380,7 @@ private fun ArtistSectionContent(
                 .distinct()
                 .size > 1
         }
-    val isVideoShelf = remember(items, isVideo) { items.isVideoShelf(allowUntypedSongs = isVideo) }
+    val isVideoShelf = remember(items, isVideo, offlineLocalOnly) { !offlineLocalOnly && items.isVideoShelf(allowUntypedSongs = isVideo) }
     val isSongShelf = remember(items) { items.all { it is SongItem } }
     val release = (items.singleOrNull() as? AlbumItem)?.takeIf { isLatestRelease }
     if (release != null) {
@@ -1452,7 +1500,23 @@ private fun ArtistSectionContent(
             }
         }
     } else if (!isVideo && isSongShelf) {
-        if (isTopTracks) {
+        if (offlineLocalOnly) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = horizontalPadding)) {
+                ArtistSongRows(
+                    songs = items,
+                    isWide = isWide,
+                    isSpacious = isSpacious,
+                    currentSongId = currentSongId,
+                    isPlaying = isPlaying,
+                    onItemsVisible = onItemsVisible,
+                    onItemClick = onItemClick,
+                    onItemLongClick = onItemLongClick,
+                    songContainer = songContainer,
+                    isSongLiked = isSongLiked,
+                    onLikeSong = onLikeSong,
+                )
+            }
+        } else if (isTopTracks) {
             Column(Modifier.fillMaxWidth().padding(horizontal = horizontalPadding)) {
                 ArtistSongRows(
                     songs = remember(items) { items.take(5) },

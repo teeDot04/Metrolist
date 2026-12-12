@@ -26,6 +26,8 @@ data class ArtistEntity(
     val isLocal: Boolean = false,
     @ColumnInfo(name = "isPodcastChannel", defaultValue = "0")
     val isPodcastChannel: Boolean = false,
+    @ColumnInfo(name = "description", defaultValue = "NULL")
+    val description: String? = null,
 ) {
     val isYouTubeArtist: Boolean
         get() = id.startsWith("UC") || id.startsWith("FEmusic_library_privately_owned_artist")

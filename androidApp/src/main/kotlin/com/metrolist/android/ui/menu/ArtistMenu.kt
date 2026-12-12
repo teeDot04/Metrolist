@@ -30,13 +30,15 @@ fun ArtistMenu(
     onPlayNext: (() -> Unit)? = null,
     onAddToQueue: (() -> Unit)? = null,
     onHideFromLibrary: (() -> Unit)? = null,
+    allowRemoteFetch: Boolean = true,
 ) {
     val unblockText = stringResource(Res.string.unblock)
 
     val blockedArtistText = pluralStringResource(Res.plurals.blocked_artists_count, 1, 1)
     val context = LocalContext.current
-    var details by remember(artist.id) { mutableStateOf(artist) }
-    LaunchedEffect(artist.id) {
+    var details by remember(artist.id, artist.thumbnail, artist.description) { mutableStateOf(artist) }
+    LaunchedEffect(artist.id, allowRemoteFetch) {
+        if (!allowRemoteFetch || artist.id.startsWith("local_")) return@LaunchedEffect
         if (artist.thumbnail != null && !artist.description.isNullOrBlank()) return@LaunchedEffect
         val page =
             try {

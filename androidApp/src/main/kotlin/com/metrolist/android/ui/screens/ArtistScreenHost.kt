@@ -38,6 +38,8 @@ import com.metrolist.android.utils.startActivitySafely
 import com.metrolist.android.viewmodels.ArtistViewModel
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.error_occurred
+import com.metrolist.shared.generated.resources.no_playable_items
+import com.metrolist.shared.generated.resources.player_not_ready
 import com.metrolist.shared.generated.resources.retry
 import com.metrolist.shared.generated.resources.share_album
 import com.metrolist.shared.generated.resources.share_artist
@@ -85,6 +87,9 @@ fun ArtistScreenHost(
     val sharePlaylistText = stringResource(Res.string.share_playlist)
     val shareAlbumText = stringResource(Res.string.share_album)
     val subscriptionError = stringResource(Res.string.error_occurred)
+    val noPlayableItemsText = stringResource(Res.string.no_playable_items)
+    val playerNotReadyText = stringResource(Res.string.player_not_ready)
+    val playbackErrorText = stringResource(Res.string.error_occurred)
 
     val playerConnection = LocalPlayerConnection.current
     val currentSong = playerConnection?.currentSong?.collectAsState()?.value
@@ -92,6 +97,7 @@ fun ArtistScreenHost(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val uiState by viewModel.shared.uiState.collectAsState()
+    val isOfflineMode = uiState.isOfflineLocalMode
     val playbackNetwork by PlaybackNetworkStateStore.state.collectAsState()
     val artworkAllowedOnNetwork = Settings.shared.isAnimatedArtworkAllowedOnNetwork(playbackNetwork)
     val info = uiState.artistInfo
@@ -102,9 +108,10 @@ fun ArtistScreenHost(
     var selectedMenuPlaylist by remember { mutableStateOf<PlaylistItem?>(null) }
     var selectedMenuArtist by remember { mutableStateOf<ArtistItem?>(null) }
     var showArtistMenu by remember(artistId) { mutableStateOf(false) }
-    val appleMusicImage = uiState.appleMusicArtworkUrl
+    val appleMusicImage = uiState.appleMusicArtworkUrl.takeUnless { isOfflineMode }
     val showYouTubeImage =
-        !Settings.shared.enableAppleMusicArtistImages ||
+        isOfflineMode ||
+            !Settings.shared.enableAppleMusicArtistImages ||
             (uiState.isAppleMusicImageLookupComplete && appleMusicImage == null)
     val displayArtist =
         remember(info, appleMusicImage, showYouTubeImage) {
@@ -118,6 +125,7 @@ fun ArtistScreenHost(
     val menuArtist = displayArtist ?: initialArtist
 
     LaunchedEffect(
+        isOfflineMode,
         info?.title,
         Settings.shared.enableAppleMusicArtistImages,
         Settings.shared.enableAppleMusicArtistVideos,
@@ -125,30 +133,53 @@ fun ArtistScreenHost(
         Settings.shared.lastResolvedContentCountry,
         Settings.shared.lastResolvedContentLanguage,
     ) {
-        viewModel.shared.refreshAppleMusicArtwork()
-        viewModel.shared.refreshLastFmForLanguage()
+        if (!isOfflineMode) {
+            viewModel.shared.refreshAppleMusicArtwork()
+            viewModel.shared.refreshLastFmForLanguage()
+        }
     }
-
-    val playbackErrorText = stringResource(Res.string.error_occurred)
 
     fun playArtistSongs(shuffle: Boolean) {
         val artist = menuArtist
+        val connection = playerConnection
+        if (connection == null) {
+            Toast.makeText(context, playerNotReadyText, Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (isOfflineMode) {
+            val localSongs = uiState.localSongs
+            if (localSongs.isEmpty()) {
+                Toast.makeText(context, noPlayableItemsText, Toast.LENGTH_SHORT).show()
+                return
+            }
+            val queueTitle = artist.title.takeIf(String::isNotBlank)
+            if (shuffle) {
+                connection.shuffleQueue(localSongs, queueTitle = queueTitle, finite = true, songsOnly = true)
+            } else {
+                connection.playQueue(
+                    localSongs,
+                    startIndex = 0,
+                    queueTitle = queueTitle,
+                    finite = true,
+                    shuffleModeEnabled = false,
+                    songsOnly = true,
+                )
+            }
+            return
+        }
         scope.launch {
             val songs =
                 GlobalYouTubeRepository.instance.getArtistSongs(
                     artist.id,
-                    ArtistPageResult(sections, sectionBrowseIds).takeIf {
-                        info !=
-                            null
-                    },
+                    ArtistPageResult(sections, sectionBrowseIds).takeIf { info != null },
                 ) {
                     Toast.makeText(context, playbackErrorText, Toast.LENGTH_SHORT).show()
                 }
             if (songs.isEmpty()) return@launch
             if (shuffle) {
-                playerConnection?.shuffleQueue(songs, artist.title, songsOnly = true)
+                connection.shuffleQueue(songs, artist.title, songsOnly = true)
             } else {
-                playerConnection?.playQueue(songs, 0, artist.title, shuffleModeEnabled = false, songsOnly = true)
+                connection.playQueue(songs, 0, artist.title, shuffleModeEnabled = false, songsOnly = true)
             }
         }
     }
@@ -159,6 +190,7 @@ fun ArtistScreenHost(
         album: AlbumItem,
         action: (List<SongItem>) -> Unit,
     ) {
+        if (isOfflineMode) return
         scope.launch {
             GlobalYouTubeRepository.instance
                 .getAlbum(album.id)
@@ -184,7 +216,7 @@ fun ArtistScreenHost(
     val likedSongs by SongLikeState.likedSongs.collectAsState()
     ArtistScreen(
         listState = listState,
-        onItemsVisible = viewModel.shared::loadItemMetadata,
+        onItemsVisible = if (isOfflineMode) null else viewModel.shared::loadItemMetadata,
         artist = displayArtist,
         artistId = artistId,
         currentSongId = currentSong?.id,
@@ -198,21 +230,26 @@ fun ArtistScreenHost(
                 content = content,
             )
         },
-        sectionBrowseIds = sectionBrowseIds,
-        loadableSections = uiState.loadableSections,
-        sectionContinuation = { title ->
-            LaunchedEffect(title, uiState.sectionContinuations[title]) {
-                if (title !in uiState.failedSections) viewModel.shared.loadSection(title)
-            }
-            if (title in uiState.failedSections) {
-                TextButton(
-                    onClick = { viewModel.shared.loadSection(title) },
-                    shapes = ButtonDefaults.shapes(),
-                ) { Text(stringResource(Res.string.retry)) }
+        sectionBrowseIds = if (isOfflineMode) emptyMap() else sectionBrowseIds,
+        loadableSections = if (isOfflineMode) emptySet() else uiState.loadableSections,
+        sectionContinuation =
+            if (isOfflineMode) {
+                null
             } else {
-                ContainedLoadingIndicator()
-            }
-        },
+                { title ->
+                    LaunchedEffect(title, uiState.sectionContinuations[title]) {
+                        if (title !in uiState.failedSections) viewModel.shared.loadSection(title)
+                    }
+                    if (title in uiState.failedSections) {
+                        TextButton(
+                            onClick = { viewModel.shared.loadSection(title) },
+                            shapes = ButtonDefaults.shapes(),
+                        ) { Text(stringResource(Res.string.retry)) }
+                    } else {
+                        ContainedLoadingIndicator()
+                    }
+                }
+            },
         isLoading = uiState.isLoading,
         errorMessage = uiState.errorMessage,
         onRefresh = ::refresh,
@@ -221,9 +258,32 @@ fun ArtistScreenHost(
         },
         onItemClick = { sectionTitle, item ->
             if (item is SongItem) {
-                scope.launch {
-                    val tracks = fullArtistShelfQueue(item, sectionTitle, sections, sectionBrowseIds)
-                    playerConnection?.playQueue(tracks, startIndex = tracks.indexOfFirst { it.id == item.id }, finite = true)
+                if (isOfflineMode || item.isLocal || item.id.startsWith("local_")) {
+                    val tracks =
+                        uiState.localSongs.takeIf { localList -> localList.any { it.id == item.id } }
+                            ?: sections[sectionTitle]?.filterIsInstance<SongItem>()?.takeIf { list -> list.any { it.id == item.id } }
+                            ?: listOf(item)
+                    val startIndex = tracks.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+                    val connection = playerConnection
+                    if (connection == null) {
+                        Toast.makeText(context, playerNotReadyText, Toast.LENGTH_SHORT).show()
+                    } else {
+                        connection.playQueue(
+                            tracks,
+                            startIndex = startIndex,
+                            queueTitle = menuArtist.title.takeIf(String::isNotBlank) ?: sectionTitle,
+                            finite = true,
+                        )
+                    }
+                } else {
+                    scope.launch {
+                        val tracks = fullArtistShelfQueue(item, sectionTitle, sections, sectionBrowseIds)
+                        playerConnection?.playQueue(
+                            tracks,
+                            startIndex = tracks.indexOfFirst { it.id == item.id }.coerceAtLeast(0),
+                            finite = true,
+                        )
+                    }
                 }
             } else {
                 handleItemClick(
@@ -246,7 +306,7 @@ fun ArtistScreenHost(
                 else -> Unit
             }
         },
-        onSectionClick = onNavigateToBrowse,
+        onSectionClick = if (isOfflineMode) null else onNavigateToBrowse,
         onPlayItem = { item ->
             if (item is AlbumItem) {
                 playerConnection?.playAlbum(item.id, item.title)
@@ -259,10 +319,12 @@ fun ArtistScreenHost(
         onPlayAllClick = { playArtistSongs(false) },
         onShuffleClick = { playArtistSongs(true) },
         onMixClick = {
-            displayArtist?.let { artist ->
-                scope.launch {
-                    GlobalYouTubeRepository.instance.startArtistRadio(artist.id).takeIf { it.isNotEmpty() }?.let {
-                        playerConnection?.playQueue(it, 0, artist.title)
+            if (!isOfflineMode) {
+                displayArtist?.let { artist ->
+                    scope.launch {
+                        GlobalYouTubeRepository.instance.startArtistRadio(artist.id).takeIf { it.isNotEmpty() }?.let {
+                            playerConnection?.playQueue(it, 0, artist.title)
+                        }
                     }
                 }
             }
@@ -270,20 +332,31 @@ fun ArtistScreenHost(
         onRefreshClick = if (LocalIsTv.current) ::refresh else null,
         isSubscribed = viewModel.shared.subscription.isSubscribed,
         subscribeSuccessCount = viewModel.shared.subscription.subscribeSuccessCount,
-        showSubscribe = true,
+        showSubscribe = !isOfflineMode,
+        showMix = !isOfflineMode,
+        offlineLocalOnly = isOfflineMode,
         onSubscribeClick = {
             viewModel.shared.toggleSubscription {
                 Toast.makeText(context, subscriptionError, Toast.LENGTH_SHORT).show()
             }
         },
         onUnblockClick = { displayArtist?.let { BlockedContent.unblockArtist(it.id) } },
-        description = displayArtist?.description?.takeIf(String::isNotBlank) ?: uiState.lastFmBio,
-        aboutImageUrl = uiState.lastFmPhotoUrl ?: info?.thumbnail ?: info?.banner,
-        onAboutClick = { info?.let { onNavigateToAboutArtist(it) } },
+        description =
+            if (isOfflineMode) {
+                displayArtist?.description?.takeIf(String::isNotBlank)
+            } else {
+                displayArtist?.description?.takeIf(String::isNotBlank) ?: uiState.lastFmBio
+            },
+        aboutImageUrl = if (isOfflineMode) info?.thumbnail ?: info?.banner else uiState.lastFmPhotoUrl ?: info?.thumbnail ?: info?.banner,
+        onAboutClick = if (isOfflineMode) null else info?.let { { onNavigateToAboutArtist(it) } },
         headerVideoLayer =
-            uiState.appleMusicVideoUrl
-                ?.takeIf { Settings.shared.enableAppleMusicArtistVideos && artworkAllowedOnNetwork }
-                ?.let { url -> { modifier -> AnimatedCoverVideo(url = url, modifier = modifier) } },
+            if (isOfflineMode) {
+                null
+            } else {
+                uiState.appleMusicVideoUrl
+                    ?.takeIf { Settings.shared.enableAppleMusicArtistVideos && artworkAllowedOnNetwork }
+                    ?.let { url -> { modifier -> AnimatedCoverVideo(url = url, modifier = modifier) } }
+            },
         contentPadding = PaddingValues(bottom = LocalMiniPlayerBottomInset.current),
         onAppBarVisibleChange = { appBarVisible = it },
         overlay = {
@@ -291,23 +364,34 @@ fun ArtistScreenHost(
                 ArtistMenu(
                     artist = artist,
                     onDismiss = { selectedMenuArtist = null },
-                    onShuffle = {
-                        scope.launch {
-                            val songs = GlobalYouTubeRepository.instance.getArtistSongs(artist.id)
-                            playerConnection?.shuffleQueue(songs, artist.title, songsOnly = true)
-                        }
-                    },
-                    onShare = {
-                        context.startActivitySafely(
-                            Intent.createChooser(
-                                Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, ShareUrls.artist(artist.id))
-                                },
-                                shareArtistText,
-                            ),
-                        )
-                    },
+                    allowRemoteFetch = !isOfflineMode && !artist.id.startsWith("local_"),
+                    onShuffle =
+                        if (isOfflineMode) {
+                            null
+                        } else {
+                            {
+                                scope.launch {
+                                    val songs = GlobalYouTubeRepository.instance.getArtistSongs(artist.id)
+                                    playerConnection?.shuffleQueue(songs, artist.title, songsOnly = true)
+                                }
+                            }
+                        },
+                    onShare =
+                        if (artist.id.startsWith("local_")) {
+                            null
+                        } else {
+                            {
+                                context.startActivitySafely(
+                                    Intent.createChooser(
+                                        Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, ShareUrls.artist(artist.id))
+                                        },
+                                        shareArtistText,
+                                    ),
+                                )
+                            }
+                        },
                 )
             }
             PopupContent(selectedMenuPlaylist) { playlist ->
@@ -329,23 +413,38 @@ fun ArtistScreenHost(
                     },
                 )
             }
-            PopupContent(menuArtist.takeIf { showArtistMenu }) { displayArtist ->
+            PopupContent(menuArtist.takeIf { showArtistMenu }) { displayedArtist ->
                 ArtistMenu(
-                    artist = displayArtist.copy(description = displayArtist.description?.takeIf(String::isNotBlank) ?: uiState.lastFmBio),
+                    artist =
+                        displayedArtist.copy(
+                            description =
+                                if (isOfflineMode) {
+                                    displayedArtist.description?.takeIf(String::isNotBlank)
+                                } else {
+                                    displayedArtist.description?.takeIf(String::isNotBlank) ?: uiState.lastFmBio
+                                },
+                        ),
                     onDismiss = { showArtistMenu = false },
+                    allowRemoteFetch = !isOfflineMode,
+                    onPlay = if (isOfflineMode) { { playArtistSongs(false) } } else null,
                     onShuffle = { playArtistSongs(true) },
-                    onShare = {
-                        val chooser =
-                            Intent
-                                .createChooser(
-                                    Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_TEXT, ShareUrls.artist(artistId))
-                                    },
-                                    shareArtistText,
-                                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                        context.startActivitySafely(chooser)
-                    },
+                    onShare =
+                        if (artistId.startsWith("local_")) {
+                            null
+                        } else {
+                            {
+                                val chooser =
+                                    Intent
+                                        .createChooser(
+                                            Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(Intent.EXTRA_TEXT, ShareUrls.artist(artistId))
+                                            },
+                                            shareArtistText,
+                                        ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                context.startActivitySafely(chooser)
+                            }
+                        },
                 )
             }
             PopupContent(selectedMenuAlbum) { album ->
@@ -378,11 +477,17 @@ fun ArtistScreenHost(
                 )
             }
             PopupContent(selectedMenuSong) { song ->
+                val isLocalSong = song.isLocal || song.id.startsWith("local_")
                 SongMenu(
                     song = song,
                     isLiked = SongLikeState.isLikedAsState(song.id),
                     onDismiss = { selectedMenuSong = null },
-                    onStartRadio = playerConnection?.let { connection -> { connection.startRadio(song) } },
+                    onStartRadio =
+                        if (isOfflineMode || isLocalSong) {
+                            null
+                        } else {
+                            playerConnection?.let { connection -> { connection.startRadio(song) } }
+                        },
                     onPlayNext = { playerConnection?.addToQueue(song, true) },
                     onAddToQueue = { playerConnection?.addToQueue(song) },
                     onLike = { SongLikeState.toggleLike(song) },

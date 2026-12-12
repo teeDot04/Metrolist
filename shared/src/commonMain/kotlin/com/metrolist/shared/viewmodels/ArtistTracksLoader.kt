@@ -96,7 +96,9 @@ class ArtistTracksLoader(
     fun loadItemMetadata(items: List<YTItem>) {
         val pending =
             items.mapNotNull { item ->
-                if (item !is SongItem || item.duration != null) return@mapNotNull null
+                if (item !is SongItem || item.isLocal || item.id.startsWith("local_") || item.duration != null) {
+                    return@mapNotNull null
+                }
                 val request =
                     when (requestedMetadata[item.id]) {
                         null -> MetadataRequest.INITIAL

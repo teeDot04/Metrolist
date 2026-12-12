@@ -34,6 +34,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Clock
 
 data class SongCustomMetadata(
@@ -225,6 +227,20 @@ interface SongDao {
         "SELECT song.* FROM song_artist_map JOIN song ON song_artist_map.songId = song.id WHERE artistId = :artistId AND inLibrary IS NOT NULL ORDER BY COALESCE(customTitle, title), song.id",
     )
     fun artistSongsByNameAsc(artistId: String): Flow<List<Song>>
+
+    @Transaction
+    @Query(
+        """
+        SELECT song.* FROM song
+        JOIN song_artist_map ON song.id = song_artist_map.songId
+        WHERE song_artist_map.artistId = :artistId
+          AND (song.id LIKE 'local_%' OR song.isLocal = 1)
+          AND song.inLibrary IS NOT NULL
+          AND song.isUnavailable = 0
+        ORDER BY COALESCE(song.customTitle, song.title) COLLATE NOCASE ASC, song.id
+        """,
+    )
+    fun localArtistSongs(artistId: String): Flow<List<Song>>
 
     @Transaction
     @Query(
@@ -472,6 +488,46 @@ interface SongDao {
 
     @Query("SELECT * FROM artist WHERE id = :id LIMIT 1")
     suspend fun getArtistById(id: String): ArtistEntity?
+
+    @Transaction
+    suspend fun upsertArtistMetadata(
+        artistId: String,
+        name: String,
+        thumbnailUrl: String? = null,
+        channelId: String? = null,
+        description: String? = null,
+    ) {
+        if (artistId.isBlank()) return
+        val existing = getArtistById(artistId)
+        val resolvedName = name.trim().ifEmpty { existing?.name.orEmpty() }
+        if (resolvedName.isEmpty() && existing == null) return
+        val normalizedDescription = description?.trim()?.takeIf { it.isNotEmpty() }
+        val resolvedDescription = normalizedDescription ?: existing?.description
+        val resolvedThumbnail = thumbnailUrl?.takeIf { it.isNotBlank() } ?: existing?.thumbnailUrl
+        val resolvedChannelId = channelId?.takeIf { it.isNotBlank() } ?: existing?.channelId
+        val now = Clock.System.now().toLocalDateTime(TimeZone.UTC)
+        if (existing != null &&
+            existing.name == resolvedName &&
+            existing.thumbnailUrl == resolvedThumbnail &&
+            existing.channelId == resolvedChannelId &&
+            existing.description == resolvedDescription
+        ) {
+            return
+        }
+        upsert(
+            ArtistEntity(
+                id = artistId,
+                name = resolvedName,
+                thumbnailUrl = resolvedThumbnail,
+                channelId = resolvedChannelId,
+                lastUpdateTime = now,
+                bookmarkedAt = existing?.bookmarkedAt,
+                isLocal = existing?.isLocal ?: artistId.startsWith("local_"),
+                isPodcastChannel = existing?.isPodcastChannel ?: false,
+                description = resolvedDescription,
+            ),
+        )
+    }
 
     @Transaction
     @Query(

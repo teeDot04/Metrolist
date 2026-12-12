@@ -340,6 +340,7 @@ object LocalMediaScanner {
                                         bookmarkedAt = existingArtist?.bookmarkedAt,
                                         isLocal = true,
                                         isPodcastChannel = false,
+                                        description = existingArtist?.description,
                                     )
                             }
                         }

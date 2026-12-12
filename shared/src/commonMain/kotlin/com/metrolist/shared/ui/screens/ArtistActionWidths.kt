@@ -19,14 +19,17 @@ internal fun Density.artistActionWidths(
     subscribeLabelWidth: Int,
     radioLabelWidth: Int,
     showSubscribe: Boolean,
+    showMix: Boolean = true,
 ): ArtistActionWidths {
     // Budget whole pixels so independently rounded widths cannot trigger ButtonGroup overflow.
-    val gapCount = if (showSubscribe) 4 else 2
-    val spacing = minOf(4.dp.roundToPx(), availableWidth / gapCount)
-    val contentWidth = availableWidth - spacing * gapCount
-    val iconWidth = minOf(48.dp.roundToPx(), contentWidth / if (showSubscribe) 4 else 3)
-    val minimumPlayWidth = minOf(64.dp.roundToPx(), contentWidth - iconWidth * if (showSubscribe) 3 else 2)
-    val minimumPlaybackWidth = iconWidth * 2 + minimumPlayWidth
+    val playbackButtonCount = if (showMix) 3 else 2
+    val gapCount = (if (showSubscribe) 2 else 0) + playbackButtonCount - 1
+    val spacing = minOf(4.dp.roundToPx(), (availableWidth / gapCount).coerceAtLeast(0))
+    val contentWidth = (availableWidth - spacing * gapCount).coerceAtLeast(0)
+    val totalMainButtons = playbackButtonCount + if (showSubscribe) 1 else 0
+    val iconWidth = minOf(48.dp.roundToPx(), contentWidth / totalMainButtons)
+    val minimumPlayWidth = minOf(64.dp.roundToPx(), (contentWidth - iconWidth * (totalMainButtons - 1)).coerceAtLeast(0))
+    val minimumPlaybackWidth = iconWidth * (playbackButtonCount - 1) + minimumPlayWidth
     val minimumSeparation = if (showSubscribe) 28.dp.roundToPx() else 0
     val subscribeWidth =
         if (showSubscribe) {
@@ -38,12 +41,22 @@ internal fun Density.artistActionWidths(
             0
         }
     val playbackWidth =
-        contentWidth - subscribeWidth - minOf(minimumSeparation, contentWidth - subscribeWidth - minimumPlaybackWidth)
+        contentWidth - subscribeWidth - minOf(minimumSeparation, (contentWidth - subscribeWidth - minimumPlaybackWidth).coerceAtLeast(0))
     val labeledRadioWidth = radioLabelWidth + 56.dp.roundToPx()
-    val labelRadio = playbackWidth >= labeledRadioWidth * 2 + 16.dp.roundToPx() + iconWidth
-    val radioWidth = if (labelRadio) labeledRadioWidth else iconWidth
-    val playWidth = minOf(playbackWidth - radioWidth - iconWidth, maxOf(160.dp.roundToPx(), radioWidth + 16.dp.roundToPx()))
-    val separation = if (showSubscribe) contentWidth - subscribeWidth - radioWidth - iconWidth - playWidth else 0
+    val labelRadio = showMix && playbackWidth >= labeledRadioWidth * 2 + 16.dp.roundToPx() + iconWidth
+    val radioWidth =
+        when {
+            !showMix -> 0
+            labelRadio -> labeledRadioWidth
+            else -> iconWidth
+        }
+    val playWidth =
+        if (showMix) {
+            minOf(playbackWidth - radioWidth - iconWidth, maxOf(160.dp.roundToPx(), radioWidth + 16.dp.roundToPx()))
+        } else {
+            minOf((playbackWidth - iconWidth).coerceAtLeast(0), 160.dp.roundToPx())
+        }
+    val separation = if (showSubscribe) (contentWidth - subscribeWidth - radioWidth - iconWidth - playWidth).coerceAtLeast(0) else 0
     return ArtistActionWidths(
         subscribeWidth = subscribeWidth.toDp(),
         separation = separation.toDp(),
