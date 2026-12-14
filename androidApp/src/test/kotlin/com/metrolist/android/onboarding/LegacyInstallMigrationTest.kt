@@ -25,4 +25,9 @@ class LegacyInstallMigrationTest {
         ).forEach { assertTrue(LegacyInstallMigration.isKmpIdentity(it)) }
         assertFalse(LegacyInstallMigration.isKmpIdentity("legacy-v13"))
     }
+
+    @Test
+    fun recognizesV70KmpIdentity() {
+        assertTrue(LegacyInstallMigration.isKmpIdentity("3e30a9736b676f7923c65193f77fcd36"))
+    }
 }
