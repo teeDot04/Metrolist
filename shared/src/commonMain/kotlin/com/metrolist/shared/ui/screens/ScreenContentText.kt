@@ -3,6 +3,8 @@ package com.metrolist.shared.ui.screens
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import com.metrolist.shared.generated.resources.Res
+import com.metrolist.shared.generated.resources.library_uploaded_songs
+import com.metrolist.shared.generated.resources.uploaded_playlist_name
 import com.metrolist.shared.generated.resources.album
 import com.metrolist.shared.generated.resources.albums
 import com.metrolist.shared.generated.resources.artist
