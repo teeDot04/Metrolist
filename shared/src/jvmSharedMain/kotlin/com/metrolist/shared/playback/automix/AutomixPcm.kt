@@ -19,7 +19,7 @@ object AutomixCache {
     private val readers = WeakHashMap<Any, File>()
 
     // A desktop download folder can overlap this one. Only touch names written by Mix.
-    private val songName = Regex("""[A-Za-z0-9_-]{11}(?:\.\d+)?(?:\.tmp)?""")
+    private val songName = Regex("""(?:[A-Za-z0-9_-]{11}|h_[0-9a-f]{64})(?:\.\d+)?(?:\.tmp)?""")
 
     fun directory(root: File) = File(root, "automix-sources")
 

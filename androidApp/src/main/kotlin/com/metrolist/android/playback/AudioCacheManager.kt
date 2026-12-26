@@ -95,6 +95,9 @@ import javax.net.ssl.SSLPeerUnverifiedException
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+import android.net.Uri
+import com.metrolist.android.local.LocalMediaScanner
+import java.security.MessageDigest
 
 private val UNSAFE_FILE_NAME_CHARACTER = Regex("""[\\/:*?\"<>|\p{Cc}]""")
 private val UNSAFE_FILE_ID_CHARACTER = Regex("[^A-Za-z0-9._-]")
@@ -396,7 +399,14 @@ class AudioCacheManager(
                 ?.takeIf { it.isMixAudio(entry.fileSize) }
         if (cached != null && !forPlayer) return cached
         val directory = AutomixCache.directory(context.cacheDir).apply { mkdirs() }
-        val safeId = song.id.replace(UNSAFE_FILE_ID_CHARACTER, "_")
+        val rawSafeId = song.id.replace(UNSAFE_FILE_ID_CHARACTER, "_")
+        val safeId =
+            if (song.id.startsWith(LocalMediaScanner.LOCAL_ID_PREFIX) || rawSafeId.length > 100) {
+                val digest = MessageDigest.getInstance("SHA-256").digest(song.id.toByteArray(Charsets.UTF_8))
+                "h_" + digest.joinToString("") { "%02x".format(java.util.Locale.ROOT, it) }
+            } else {
+                rawSafeId
+            }
         directory
             .listFiles()
             .orEmpty()
@@ -406,10 +416,17 @@ class AudioCacheManager(
                 it.setLastModified(System.currentTimeMillis())
                 return it
             }
-        if (localOnly) return null
+        val localUri = if (entry == null) LocalMediaScanner.resolvePlaybackUri(song.id) else null
+        if (localOnly && localUri == null) return null
         val temp = File.createTempFile("$safeId.".padEnd(3, '_'), ".tmp", directory)
         try {
-            if (!copyMixAudio(song, playback, entry.takeIf { indirect || cached != null }, temp)) {
+            val copied =
+                if (localUri != null) {
+                    copyLocalAudio(localUri, temp)
+                } else {
+                    copyMixAudio(song, playback, entry.takeIf { indirect || cached != null }, temp)
+                }
+            if (!copied) {
                 if (!urgent || !automixCanDownload() || song.isLocal || song.isPodcast) return null
                 if (!downloadMixAudio(song, playback, temp)) return null
             }
@@ -467,6 +484,25 @@ class AudioCacheManager(
         }
 
     // Only lease complete session captures. A partial capture can have the full length while still missing ranges.
+    private fun copyLocalAudio(
+        uri: Uri,
+        target: File,
+    ): Boolean =
+        try {
+            target.parentFile?.mkdirs()
+            val input =
+                if (uri.scheme == "file") {
+                    val filePath = uri.path ?: return false
+                    File(filePath).inputStream()
+                } else {
+                    context.contentResolver.openInputStream(uri) ?: return false
+                }
+            input.use { source -> target.outputStream().use { source.copyTo(it, DOWNLOAD_BUFFER_BYTES) } }
+            target.isMixAudio()
+        } catch (_: Exception) {
+            false
+        }
+
     private fun copyMixAudio(
         song: SongItem,
         playback: PlaybackResource?,
