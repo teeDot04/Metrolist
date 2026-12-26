@@ -13,6 +13,7 @@ import com.metrolist.shared.model.AlbumItem
 import com.metrolist.shared.model.ArtistItem
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.YTItem
+import com.metrolist.shared.model.isVideoSong
 import com.metrolist.shared.settings.BlockedContent
 import com.metrolist.shared.settings.HomeFeedPreference
 import com.metrolist.shared.settings.Settings
@@ -57,6 +58,50 @@ internal fun visibleArtistSections(
     return artistSectionsWithLatestRelease(BlockedContent.filterItemSections(sections)).toMutableMap().apply {
         artistInfo?.let { put("header", listOf(it)) }
     }
+}
+
+data class ArtistCatalogEvidence(
+    val songs: List<String> = emptyList(),
+    val albums: List<String> = emptyList(),
+) {
+    fun normalizedKey(): String {
+        val normSongs =
+            songs
+                .map { it.trim().lowercase() }
+                .filter(String::isNotBlank)
+                .distinct()
+                .sorted()
+        val normAlbums =
+            albums
+                .map { it.trim().lowercase() }
+                .filter(String::isNotBlank)
+                .distinct()
+                .sorted()
+        if (normSongs.isEmpty() && normAlbums.isEmpty()) return ""
+        return "s:${normSongs.joinToString("\u0000") { "${it.length}:$it" }}|" +
+            "a:${normAlbums.joinToString("\u0000") { "${it.length}:$it" }}"
+    }
+}
+
+fun artistCatalogEvidence(sections: Map<String, List<YTItem>>): ArtistCatalogEvidence {
+    val headerArtistId =
+        sections["header"]
+            ?.filterIsInstance<ArtistItem>()
+            ?.firstOrNull()
+            ?.id
+            ?.takeIf(String::isNotBlank)
+    val items = sections.values.flatten()
+    return ArtistCatalogEvidence(
+        songs =
+            items
+                .filterIsInstance<SongItem>()
+                .filter { song ->
+                    headerArtistId == null ||
+                        !song.isVideoSong ||
+                        song.artists.any { it.id == headerArtistId }
+                }.map(YTItem::title),
+        albums = items.filterIsInstance<AlbumItem>().map(YTItem::title),
+    )
 }
 
 fun artistCatalogTitles(sections: Map<String, List<YTItem>>): List<String> =
@@ -116,6 +161,7 @@ class ArtistViewModel(
     private var loadArtistJob: Job? = null
     private val tracksLoader = ArtistTracksLoader(artistId, scope, _remoteUiState)
     private var appleMusicArtworkRequestKey: String? = null
+    private var lastAutoAttemptedCatalogKey: String? = null
     private var lastFmCacheJob: Job? = null
     private var lastFmRefreshJob: Job? = null
     private var lastFmLanguage: String? = null
@@ -224,6 +270,28 @@ class ArtistViewModel(
                 }
         }
 
+        _remoteUiState
+            .map { state ->
+                val name = state.artistInfo?.title
+                val evidence = artistCatalogEvidence(state.unfilteredSections)
+                val complete = state.isAppleMusicImageLookupComplete
+                listOf(name, evidence.normalizedKey(), complete) to evidence
+            }.distinctUntilChanged { old, new -> old.first == new.first }
+            .onEach { (meta, evidence) ->
+                if (!isOnlineRemoteMode()) return@onEach
+                val name = meta[0] as String?
+                val key = meta[1] as String
+                val complete = meta[2] as Boolean
+                val state = _remoteUiState.value
+                val unresolved =
+                    state.appleMusicArtworkUrl == null &&
+                        state.appleMusicVideoUrl == null &&
+                        state.appleMusicLogoUrl == null
+                if (name != null && key.isNotEmpty() && unresolved && complete && key != lastAutoAttemptedCatalogKey) {
+                    lastAutoAttemptedCatalogKey = key
+                    fetchAppleMusicArtwork(name, evidence)
+                }
+            }.launchIn(scope)
         if (isOnlineRemoteMode()) {
             loadArtist()
         }
@@ -396,7 +464,7 @@ class ArtistViewModel(
                     val artistName = artistInfo?.title
                     if (artistName != null) {
                         fetchLastFmMetadata(artistInfo.id, artistName, artistCatalogTitles(artistPage.sections))
-                        fetchAppleMusicArtwork(artistName)
+                        fetchAppleMusicArtwork(artistName, artistCatalogEvidence(artistPage.sections))
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -443,9 +511,10 @@ class ArtistViewModel(
 
     fun refreshAppleMusicArtwork() {
         if (!isOnlineRemoteMode()) return
-        _remoteUiState.value.artistInfo
+        val state = _remoteUiState.value
+        state.artistInfo
             ?.title
-            ?.let(::fetchAppleMusicArtwork)
+            ?.let { fetchAppleMusicArtwork(it, artistCatalogEvidence(state.unfilteredSections)) }
     }
 
     fun refreshLastFmForLanguage() {
@@ -467,12 +536,16 @@ class ArtistViewModel(
         }
     }
 
-    private fun fetchAppleMusicArtwork(artistName: String) {
+    private fun fetchAppleMusicArtwork(
+        artistName: String,
+        catalog: ArtistCatalogEvidence = ArtistCatalogEvidence(),
+    ) {
         if (!isOnlineRemoteMode()) return
         val requestKey =
             listOf(
                 artistId,
                 artistName,
+                catalog.normalizedKey(),
                 Settings.shared.enableAppleMusicArtistImages,
                 Settings.shared.enableAppleMusicArtistVideos,
                 Settings.shared.isAnimatedArtworkAllowedOnNetwork(),
@@ -482,24 +555,29 @@ class ArtistViewModel(
             ).joinToString("|")
         if (appleMusicArtworkRequestKey == requestKey) return
         appleMusicArtworkRequestKey = requestKey
+        lastAutoAttemptedCatalogKey = catalog.normalizedKey()
         appleMusicArtworkJob?.cancel()
         val includeImage = Settings.shared.enableAppleMusicArtistImages
+        val includeLogo = includeImage || Settings.shared.enableAppleMusicArtistVideos
         _remoteUiState.update {
             it.copy(
                 appleMusicArtworkUrl = it.appleMusicArtworkUrl.takeIf { includeImage },
                 appleMusicVideoUrl = null,
+                appleMusicLogoUrl = it.appleMusicLogoUrl.takeIf { includeLogo },
                 isAppleMusicImageLookupComplete = !includeImage || it.appleMusicArtworkUrl != null,
             )
         }
         appleMusicArtworkJob =
             scope.launch {
-                when (val result = animatedArtworkService.fetchArtistArtwork(artistName)) {
+                when (val result = animatedArtworkService.fetchArtistArtwork(artistName, catalog.songs, catalog.albums)) {
                     is ArtistArtworkFetchResult.Found -> {
                         if (appleMusicArtworkRequestKey != requestKey || !isOnlineRemoteMode()) return@launch
+                        if (result.videoFailed) appleMusicArtworkRequestKey = null
                         _remoteUiState.update {
                             it.copy(
                                 appleMusicArtworkUrl = result.artwork.imageUrl,
                                 appleMusicVideoUrl = result.artwork.videoUrl,
+                                appleMusicLogoUrl = result.artwork.logoUrl,
                                 isAppleMusicImageLookupComplete = true,
                             )
                         }
@@ -511,6 +589,7 @@ class ArtistViewModel(
                             it.copy(
                                 appleMusicArtworkUrl = null,
                                 appleMusicVideoUrl = null,
+                                appleMusicLogoUrl = null,
                                 isAppleMusicImageLookupComplete = true,
                             )
                         }
@@ -583,6 +662,7 @@ class ArtistViewModel(
         val lastFmBio: String? = null,
         val appleMusicArtworkUrl: String? = null,
         val appleMusicVideoUrl: String? = null,
+        val appleMusicLogoUrl: String? = null,
         val isAppleMusicImageLookupComplete: Boolean = false,
         val feedMode: HomeFeedMode = HomeFeedMode.ONLINE,
         val isOfflineLocalMode: Boolean = false,

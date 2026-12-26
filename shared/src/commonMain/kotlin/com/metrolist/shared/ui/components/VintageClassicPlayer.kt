@@ -90,6 +90,8 @@ fun VintageClassicControls(
     onSkipPrevious: (() -> Unit)?,
     onTogglePlay: () -> Unit,
     onSkipNext: (() -> Unit)?,
+    onLongSkipPrevious: (() -> Unit)? = null,
+    onLongSkipNext: (() -> Unit)? = null,
     onToggleLike: () -> Unit,
     contentColor: Color,
     buttonColor: Color,
@@ -99,7 +101,6 @@ fun VintageClassicControls(
     buttonSize: Dp = 72.dp,
     playPauseFocusRequester: FocusRequester? = null,
     favoriteContentColor: Color? = null,
-    favoriteModifier: Modifier = Modifier,
 ) {
     val haptics = rememberMetrolistHaptics()
     val playPauseRoundness by animateDpAsState(
@@ -114,6 +115,7 @@ fun VintageClassicControls(
         )
 
     Row(
+        horizontalArrangement = Arrangement.Absolute.Left,
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier.fillMaxWidth(),
     ) {
@@ -137,7 +139,11 @@ fun VintageClassicControls(
                 onClick = { onSkipPrevious?.invoke() },
                 enabled = onSkipPrevious != null,
                 colors = iconColors,
-                modifier = Modifier.size(48.dp).tvFocusHighlight(CircleShape),
+                modifier =
+                    Modifier
+                        .size(48.dp)
+                        .tvFocusHighlight(CircleShape)
+                        .episodeLongPress(onSkipPrevious != null, forward = false, action = onLongSkipPrevious),
                 shapes = IconButtonDefaults.shapes(),
             ) {
                 Icon(
@@ -158,7 +164,7 @@ fun VintageClassicControls(
                     .size(buttonSize)
                     .clip(RoundedCornerShape(playPauseRoundness))
                     .background(buttonColor)
-                    .tvFocusHighlight(RoundedCornerShape(playPauseRoundness), color = onButtonColor)
+                    .tvFocusHighlight(RoundedCornerShape(playPauseRoundness), color = onButtonColor, outlined = true)
                     .then(
                         if (playPauseFocusRequester != null) Modifier.focusRequester(playPauseFocusRequester) else Modifier,
                     ).semantics { contentDescription = playPauseDescription }
@@ -190,7 +196,11 @@ fun VintageClassicControls(
                 onClick = { onSkipNext?.invoke() },
                 enabled = onSkipNext != null,
                 colors = iconColors,
-                modifier = Modifier.size(48.dp).tvFocusHighlight(CircleShape),
+                modifier =
+                    Modifier
+                        .size(48.dp)
+                        .tvFocusHighlight(CircleShape)
+                        .episodeLongPress(onSkipNext != null, forward = true, action = onLongSkipNext),
                 shapes = IconButtonDefaults.shapes(),
             ) {
                 Icon(
@@ -208,7 +218,7 @@ fun VintageClassicControls(
                     IconButtonDefaults.iconButtonColors(
                         contentColor = favoriteContentColor ?: if (isLiked) MaterialTheme.colorScheme.error else contentColor,
                     ),
-                modifier = favoriteModifier.size(48.dp).tvFocusHighlight(CircleShape),
+                modifier = Modifier.size(48.dp).tvFocusHighlight(CircleShape),
                 shapes = IconButtonDefaults.shapes(),
             ) {
                 Icon(
@@ -240,8 +250,9 @@ fun VintageClassicActionButtons(
     showExpandButton: Boolean = true,
 ) {
     val isTv = LocalIsTv.current
-    val actionButtonColor = MaterialTheme.colorScheme.primary
-    val actionContentColor = MaterialTheme.colorScheme.onPrimary
+    val adaptive = usesAdaptiveMonochromePlayerControls()
+    val actionButtonColor = if (adaptive) adaptivePlayerControlContainerColor() else MaterialTheme.colorScheme.primary
+    val actionContentColor = if (adaptive) adaptivePlayerControlContentColor() else MaterialTheme.colorScheme.onPrimary
     Row(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -254,8 +265,8 @@ fun VintageClassicActionButtons(
                         icon = if (isLyricsExpanded) MetrolistIcons.Default.FullscreenExit else MetrolistIcons.Default.Fullscreen,
                         description = if (isLyricsExpanded) collapseDescription else expandDescription,
                         onClick = onToggleLyricsExpanded,
-                        buttonColor = buttonColor,
-                        onButtonColor = onButtonColor,
+                        buttonColor = if (adaptive) actionButtonColor else buttonColor,
+                        onButtonColor = if (adaptive) actionContentColor else onButtonColor,
                     )
                 }
             } else if (!isTv) {
@@ -297,7 +308,7 @@ private fun VintageCircleButton(
                 .navigationPopupSource()
                 .clip(RoundedCornerShape(24.dp))
                 .background(buttonColor)
-                .tvFocusHighlight(CircleShape, color = onButtonColor)
+                .tvFocusHighlight(CircleShape, color = onButtonColor, outlined = true)
                 .semantics { contentDescription = description }
                 .navigationPopupSource()
                 .clickable(role = Role.Button, onClick = onClick),
@@ -483,36 +494,60 @@ fun VintageAudioVideoModeSwitcher(
     videoDescription: String,
     isVideoActive: Boolean,
     isResolving: Boolean,
+    darkBackdrop: Boolean = false,
     onSongClick: () -> Unit,
     onVideoClick: () -> Unit,
     modifier: Modifier = Modifier,
+    containerColor: Color? = null,
+    contentColor: Color? = null,
 ) {
     val capsuleShape = RoundedCornerShape(50)
     val isLightAppTheme = isLightPlayerAppTheme()
     val monochromeControls = Settings.shared.monochromePlayerControls
-    val trackColor = classicPlayerControlContainerColor()
-    val iconColor = classicPlayerControlContentColor()
+    val adaptive = usesAdaptiveMonochromePlayerControls()
+    val trackColor =
+        containerColor ?: if (adaptive) {
+            adaptivePlayerControlContainerColor()
+        } else if (darkBackdrop) {
+            MaterialTheme.colorScheme.secondaryContainer
+        } else {
+            classicPlayerControlContainerColor()
+        }
+    val iconColor =
+        contentColor ?: if (adaptive) {
+            adaptivePlayerControlContentColor()
+        } else if (darkBackdrop) {
+            MaterialTheme.colorScheme.onSecondaryContainer
+        } else {
+            classicPlayerControlContentColor()
+        }
     val lightSolidBackground =
         monochromeControls &&
             isLightAppTheme &&
+            !darkBackdrop &&
             Settings.shared.playerBackgroundStyle == PlayerBackgroundStyle.SOLID
     val selectedColor =
-        if (lightSolidBackground) {
+        if (adaptive) {
+            Color.White
+        } else if (lightSolidBackground) {
             Color.Black
-        } else if (monochromeControls && isLightAppTheme) {
+        } else if (monochromeControls && isLightAppTheme && !darkBackdrop) {
             Color.White
         } else {
             MaterialTheme.colorScheme.primary
         }
     val selectedIconColor =
-        if (lightSolidBackground) {
+        if (adaptive) {
+            Color.Black
+        } else if (lightSolidBackground) {
             Color.White
-        } else if (monochromeControls && isLightAppTheme) {
+        } else if (monochromeControls && isLightAppTheme && !darkBackdrop) {
             Color.Black
         } else {
             MaterialTheme.colorScheme.onPrimary
         }
-    val blendModifier = if (monochromeControls && isLightAppTheme) Modifier else Modifier.playerControlBlend()
+    val blendModifier =
+        if (monochromeControls && isLightAppTheme && !darkBackdrop) Modifier else Modifier.playerControlBlend()
     Row(
         modifier =
             modifier
@@ -571,7 +606,7 @@ private fun VintageAudioVideoModeItem(
             modifier
                 .clip(shape)
                 .background(if (selected) selectedColor else Color.Transparent)
-                .tvFocusHighlight(shape, color = iconTint)
+                .tvFocusHighlight(shape, color = iconTint, outlined = true)
                 .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

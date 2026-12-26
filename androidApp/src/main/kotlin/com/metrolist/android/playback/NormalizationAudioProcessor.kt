@@ -30,6 +30,7 @@ internal class NormalizationAudioProcessor(
     @Volatile private var streamGain = 1f
     private var pendingInput = AudioProcessor.EMPTY_BUFFER
     private var pendingOutput = AudioProcessor.EMPTY_BUFFER
+    private val passthrough = PassthroughView()
 
     @Synchronized
     fun refreshGain() {
@@ -42,14 +43,7 @@ internal class NormalizationAudioProcessor(
         pendingInput = AudioProcessor.EMPTY_BUFFER
         pendingOutput = AudioProcessor.EMPTY_BUFFER
         // The next item's PCM can reach the sink before the playlist transition reaches the app.
-        val nextStreamResource =
-            streamMetadata.periodUid?.takeUnless { streamMetadata.timeline.isEmpty }?.let { uid ->
-                val windowIndex = streamMetadata.timeline.getPeriodByUid(uid, Timeline.Period()).windowIndex
-                streamMetadata.timeline
-                    .getWindow(windowIndex, Timeline.Window())
-                    .mediaItem.localConfiguration
-                    ?.tag as? PlaybackResource
-            }
+        val nextStreamResource = streamMetadata.playbackResource()
         if (streamResource !== nextStreamResource) {
             streamResource = nextStreamResource
             refreshGain()
@@ -62,6 +56,23 @@ internal class NormalizationAudioProcessor(
         return inputAudioFormat
     }
 
+    var applyAtSplice = false
+
+    val spliceGain get() = if (applyAtSplice) streamGain else 1f
+
+    fun normalizeMix(pcm: ByteBuffer) {
+        val gain = spliceGain
+        if (gain == 1f) return
+        for (offset in pcm.position() until pcm.limit() step 2) {
+            pcm.putShort(offset, normalize(pcm.getShort(offset), gain))
+        }
+    }
+
+    private fun normalize(
+        sample: Short,
+        gain: Float,
+    ) = if (gain < 1f) (sample * gain).toInt().toShort() else normalizationBoostPcm16(sample, gain)
+
     override fun queueInput(inputBuffer: ByteBuffer) {
         if (pendingOutput.hasRemaining()) return
         if (pendingInput !== AudioProcessor.EMPTY_BUFFER) {
@@ -71,16 +82,15 @@ internal class NormalizationAudioProcessor(
         }
         // An empty replaceOutputBuffer() can return the shared EMPTY_BUFFER that is also our input.
         if (!inputBuffer.hasRemaining()) return
-        val gain = streamGain
+        val gain = if (applyAtSplice) 1f else streamGain
         if (gain == 1f) {
             pendingInput = inputBuffer
-            pendingOutput = inputBuffer.duplicate().order(inputBuffer.order())
+            pendingOutput = passthrough.of(inputBuffer)
             return
         }
         val output = replaceOutputBuffer(inputBuffer.remaining())
         while (inputBuffer.hasRemaining()) {
-            val sample = inputBuffer.short
-            output.putShort(if (gain < 1f) (sample * gain).toInt().toShort() else normalizationBoostPcm16(sample, gain))
+            output.putShort(normalize(inputBuffer.short, gain))
         }
         output.flip()
     }
@@ -104,7 +114,20 @@ internal class NormalizationAudioProcessor(
     }
 
     override fun onReset() {
+        applyAtSplice = false
         pendingInput = AudioProcessor.EMPTY_BUFFER
         pendingOutput = AudioProcessor.EMPTY_BUFFER
+        passthrough.reset()
     }
+}
+
+/** The resource of the item whose PCM this stream carries. */
+@OptIn(UnstableApi::class)
+internal fun AudioProcessor.StreamMetadata.playbackResource(): PlaybackResource? {
+    val uid = periodUid?.takeUnless { timeline.isEmpty } ?: return null
+    val windowIndex = timeline.getPeriodByUid(uid, Timeline.Period()).windowIndex
+    return timeline
+        .getWindow(windowIndex, Timeline.Window())
+        .mediaItem.localConfiguration
+        ?.tag as? PlaybackResource
 }

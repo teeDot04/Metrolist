@@ -39,7 +39,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
@@ -84,11 +83,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -143,6 +144,7 @@ fun SharedSettingsScreen(
     host: SharedSettingsHost,
     modifier: Modifier = Modifier,
 ) {
+    val openedForAiSetup = rememberSaveable { host.initialPage == SettingsPageId.LYRICS_AI_SETUP }
     val settingsHost =
         host.copy(
             availablePages = host.availablePages + SettingsPageId.EQUALIZER,
@@ -153,7 +155,10 @@ fun SharedSettingsScreen(
                         isAudioProcessingAvailable = host.isAudioProcessingAvailable,
                     )
                 } else if (page == SettingsPageId.LYRICS_AI_SETUP) {
-                    AiTranslationSetup(host.hostChoices[SettingsHostChoice.LYRICS_TARGET_LANGUAGE].orEmpty(), onBack)
+                    AiTranslationSetup(
+                        languageChoices = host.hostChoices[SettingsHostChoice.LYRICS_TARGET_LANGUAGE].orEmpty(),
+                        onDone = if (openedForAiSetup) host.onClose else onBack,
+                    )
                 } else {
                     host.pageContent(page, onBack, onNavigate)
                 }
@@ -240,6 +245,8 @@ internal fun SharedSettingsRegistryScreen(
                 .onSizeChanged { containerWidth = it.width }
                 .then(hingeSplit.modifier),
     ) {
+        // Guessing the layout before the first measure would compose a page and discard it along with any work it started.
+        if (!host.singlePane && containerWidth == 0) return@Box
         val previousPageId = pageStack.dropLast(1).lastOrNull()?.let { runCatching { SettingsPageId.valueOf(it) }.getOrNull() }
         if (expanded) {
             val detailPageId = selectedPageId ?: registry.pages.firstOrNull { !it.custom }?.id
@@ -432,7 +439,7 @@ private fun CompactSettingsHome(
             )
         },
     ) { padding ->
-        Box(if (isTv) Modifier.focusRequester(contentFocusRequester).focusGroup() else Modifier) {
+        Box(if (isTv) Modifier.focusRequester(contentFocusRequester).focusRestorer().focusGroup() else Modifier) {
             SettingsHomeList(
                 registry = registry,
                 listState = listState,
@@ -516,7 +523,7 @@ private fun CompactSettingsDetail(
             )
         },
     ) { padding ->
-        Box(if (isTv) Modifier.focusRequester(contentFocusRequester).focusGroup() else Modifier) {
+        Box(if (isTv) Modifier.focusRequester(contentFocusRequester).focusRestorer().focusGroup() else Modifier) {
             if (page.custom) {
                 Box(
                     modifier =
@@ -1164,7 +1171,7 @@ internal fun SettingsNavigationRow(
                 .clip(shape)
                 .background(containerColor)
                 .focusOutline(shape)
-                .clickable(interactionSource = interactionSource, indication = ripple(), onClick = onClick)
+                .clickable(interactionSource = interactionSource, indication = ripple(enableFocusIndication = false), onClick = onClick)
                 .padding(horizontal = 16.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1339,7 +1346,7 @@ private fun SettingsItemRow(
                                 enabled = interactive,
                                 role = Role.Switch,
                                 interactionSource = interactionSource,
-                                indication = ripple(),
+                                indication = ripple(enableFocusIndication = false),
                                 onValueChange = {
                                     haptics.toggle(it)
                                     item.onCheckedChange?.invoke(it)
@@ -1350,7 +1357,7 @@ private fun SettingsItemRow(
                             Modifier.clickable(
                                 enabled = interactive,
                                 interactionSource = interactionSource,
-                                indication = ripple(),
+                                indication = ripple(enableFocusIndication = false),
                                 onClick =
                                     if (item.control == SettingsControl.CHOICE) {
                                         { choiceMenuExpanded = true }
@@ -1402,7 +1409,7 @@ private fun SettingsItemRow(
                                     titleColor.copy(alpha = 0.38f)
                                 },
                             textAlign = TextAlign.End,
-                            modifier = Modifier.widthIn(max = 128.dp),
+                            modifier = Modifier.settingsValueWidth(),
                         )
                         Spacer(Modifier.width(8.dp))
                     }
@@ -1429,7 +1436,7 @@ private fun SettingsItemRow(
                             style = MaterialTheme.typography.labelLarge,
                             color = valueColor,
                             textAlign = TextAlign.End,
-                            modifier = Modifier.widthIn(max = 128.dp),
+                            modifier = Modifier.settingsValueWidth(),
                         )
                         Spacer(Modifier.width(8.dp))
                     }
@@ -1443,7 +1450,7 @@ private fun SettingsItemRow(
                             style = MaterialTheme.typography.labelLarge,
                             color = valueColor,
                             textAlign = TextAlign.End,
-                            modifier = Modifier.widthIn(max = 128.dp),
+                            modifier = Modifier.settingsValueWidth(),
                         )
                     }
                 }
@@ -1529,3 +1536,12 @@ internal fun connectedShape(
     bottomStart = if (last) outer else inner,
     bottomEnd = if (last) outer else inner,
 )
+
+// Value labels are measured before the weighted title, so cap them to a share of the row to keep titles readable at high density.
+private fun Modifier.settingsValueWidth() =
+    layout { measurable, constraints ->
+        val cap = 128.dp.roundToPx()
+        val maxWidth = if (constraints.hasBoundedWidth) minOf(cap, (constraints.maxWidth * 0.4f).toInt()) else cap
+        val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = maxWidth))
+        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+    }

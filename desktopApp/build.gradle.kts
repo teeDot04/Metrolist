@@ -24,12 +24,32 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
+// Compose resolves its packaging JDK before Gradle expands task selectors. Recognize
+// Android aggregates and camel-case abbreviations such as assembleRelease and aFR.
+fun isAndroidRequest(path: String): Boolean {
+    val task = path.removePrefix(":")
+    if (task.startsWith("androidApp:") || task == "shared:testAndroidHostTest") return true
+    if (':' in task) return false
+    if (task == "testAndroidHostTest" || task.contains("Foss") || task.contains("Standard")) return true
+
+    val words = task.split(Regex("(?=[A-Z])"))
+    if (words.size !in 2..3 || words.first().isEmpty()) return false
+    if (!"assemble".startsWith(words.first()) && !"bundle".startsWith(words.first())) return false
+    if (words.size == 3 && !"Foss".startsWith(words[1]) && !"Standard".startsWith(words[1])) return false
+    return listOf("Release", "Debug", "Benchmark").any { it.startsWith(words.last()) }
+}
+
+val isAndroidOnlyBuild =
+    gradle.startParameter.taskNames.filterNot { it.substringAfterLast(':') == "clean" }.let { names ->
+        names.isNotEmpty() && names.all(::isAndroidRequest)
+    }
+
 // Adoptium publishes no Windows ARM64 JDK 25; Microsoft's OpenJDK build is the one available there.
 val jdkVendor =
-    if (System.getProperty("os.name").startsWith("Windows") && System.getProperty("os.arch") == "aarch64") {
-        JvmVendorSpec.MICROSOFT
-    } else {
-        JvmVendorSpec.ADOPTIUM
+    when {
+        isAndroidOnlyBuild -> null
+        System.getProperty("os.name").startsWith("Windows") && System.getProperty("os.arch") == "aarch64" -> JvmVendorSpec.MICROSOFT
+        else -> JvmVendorSpec.ADOPTIUM
     }
 
 val currentOperatingSystem =
@@ -84,6 +104,10 @@ compose {
     }
 }
 
+composeCompiler {
+    includeTraceMarkers.set(false)
+}
+
 configurations.matching { it.name.startsWith("jvm") }.configureEach {
     exclude(group = "org.jetbrains.kotlin", module = "kotlin-reflect")
 }
@@ -92,24 +116,33 @@ group = "com.metrolist"
 val appVersion = providers.gradleProperty("appVersion").get()
 version = appVersion
 
+// Nightly versions carry their commit as build metadata. scripts/desktop-native-image/package.py applies the same rule.
+val linuxAppId = if (Regex("""\+[0-9a-f]{7,}$""").containsMatchIn(appVersion)) "com.metrolist.desktop.nightly" else "com.metrolist.desktop"
+extra["linuxAppId"] = linuxAppId
+
 val desktopMemoryJvmArgs =
     listOf(
-        "-XX:MaxDirectMemorySize=128m",
-        "-Xms32m",
+        "-XX:MaxDirectMemorySize=64m",
+        "-Xms16m",
         "-Xmx384m",
-        "-XX:+UseG1GC",
-        "-XX:MinHeapFreeRatio=10",
-        "-XX:MaxHeapFreeRatio=20",
-        "-XX:+ExplicitGCInvokesConcurrent",
-        "-XX:ParallelGCThreads=2",
-        "-XX:ConcGCThreads=1",
+        "-Xss512k",
+        "-XX:+UseSerialGC",
+        "-XX:NewRatio=5",
+        "-XX:MaxNewSize=8m",
+        "-XX:MinHeapFreeRatio=5",
+        "-XX:MaxHeapFreeRatio=12",
+        "-XX:MinMetaspaceFreeRatio=5",
+        "-XX:MaxMetaspaceFreeRatio=15",
         "-XX:TieredStopAtLevel=1",
         "-XX:CICompilerCount=1",
-        "-XX:ReservedCodeCacheSize=32m",
+        "-XX:InitialCodeCacheSize=2m",
+        "-XX:ReservedCodeCacheSize=12m",
         "-XX:TrimNativeHeapInterval=5000",
         "-XX:+UseCompactObjectHeaders",
-        "-Djdk.nio.maxCachedBufferSize=262144",
-        "-Dskiko.gpu.resourceCacheLimit=64m",
+        "-Djdk.nio.maxCachedBufferSize=65536",
+        "-Dkotlinx.coroutines.scheduler.core.pool.size=4",
+        "-Dkotlinx.coroutines.io.parallelism=8",
+        "-Dskiko.gpu.resourceCacheLimit=32m",
         "-Dorg.bytedeco.javacpp.maxPhysicalBytes=0",
         "-Dorg.bytedeco.javacpp.maxBytes=0",
     )
@@ -254,7 +287,7 @@ val arm64WebViewJar =
 kotlin {
     jvmToolchain {
         languageVersion.set(JavaLanguageVersion.of(25))
-        vendor.set(jdkVendor)
+        jdkVendor?.let(vendor::set)
     }
     jvm {
         compilerOptions.jvmTarget.set(JvmTarget.JVM_21)
@@ -326,7 +359,7 @@ kotlin {
                 implementation(libs.windowstaskbar)
                 implementation(libs.taskbarprogress)
                 implementation(libs.mediacontrols)
-                // KMP's dependency handler takes exclusions only with string notation.
+                // Kotlin Multiplatform's dependency handler takes exclusions only with string notation.
                 implementation(
                     libs.nucleus.window.runtime
                         .get()
@@ -363,62 +396,45 @@ kotlin {
     }
 }
 
-val sidecarChecksumResourcesDir = layout.buildDirectory.dir("sidecar-checksum-resources")
+val loginHelperChecksumDir = layout.buildDirectory.dir("login-helper-checksum")
 val nativeResourcesDir = layout.buildDirectory.dir("native-resources")
 
 // buildSrc outputs are ephemeral on CI and invalidate the configuration cache.
-val generateSidecarChecksums =
-    tasks.register("generateSidecarChecksums") {
-        val sidecars =
-            listOf(
-                Triple("linux/bgutil-ytdlp-pot-provider-rs", "linux", "bgutil-ytdlp-pot-provider-rs.sha256"),
-                Triple("macos/bgutil-ytdlp-pot-provider-rs", "macos", "bgutil-ytdlp-pot-provider-rs.sha256"),
-                Triple("windows/bgutil-ytdlp-pot-provider-rs.exe", "windows", "bgutil-ytdlp-pot-provider-rs.exe.sha256"),
-                Triple("windows/metro-wv2-helper.exe", "windows", "metro-wv2-helper.exe.sha256"),
-            )
-        val resourcesDirectory = layout.projectDirectory.dir("src/desktopMain/resources")
-        inputs
-            .files(
-                project.fileTree(resourcesDirectory) {
-                    include(sidecars.map { (source, _, _) -> source })
-                },
-            ).withPropertyName("sidecarFiles")
-            .withPathSensitivity(PathSensitivity.RELATIVE)
-        outputs.dir(sidecarChecksumResourcesDir).withPropertyName("outputDirectory")
+val generateLoginHelperChecksum =
+    tasks.register("generateLoginHelperChecksum") {
+        // A file collection, because the helper is built separately and is absent outside Windows packaging.
+        val helper = files("src/desktopMain/resources/windows/metro-wv2-helper.exe")
+        inputs.files(helper).withPropertyName("loginHelper").withPathSensitivity(PathSensitivity.RELATIVE)
+        val outputDir = loginHelperChecksumDir
+        outputs.dir(outputDir).withPropertyName("outputDirectory")
 
-        val externalDir = resourcesDirectory.asFile
-        val outputDir = sidecarChecksumResourcesDir
         doLast {
             val output = outputDir.get().asFile
             output.deleteRecursively()
             output.mkdirs()
-            sidecars.forEach { (sourceName, platform, checksumName) ->
-                val source = File(externalDir, sourceName)
-                if (!source.isFile) return@forEach
-                val digest = MessageDigest.getInstance("SHA-256")
-                DigestInputStream(source.inputStream(), digest).use { it.transferTo(OutputStream.nullOutputStream()) }
-                val checksum = digest.digest().joinToString("") { "%02x".format(it) }
-                File(output, "$platform/$checksumName").also {
-                    it.parentFile.mkdirs()
-                    it.writeText(checksum)
-                }
+            val source = helper.singleFile.takeIf(File::isFile) ?: return@doLast
+            val digest = MessageDigest.getInstance("SHA-256")
+            DigestInputStream(source.inputStream(), digest).use { it.transferTo(OutputStream.nullOutputStream()) }
+            File(output, "windows/${source.name}.sha256").also {
+                it.parentFile.mkdirs()
+                it.writeText(digest.digest().joinToString("") { byte -> "%02x".format(byte) })
             }
         }
     }
 
 val syncExternalResources =
     tasks.register<Sync>("syncExternalResources") {
-        dependsOn(generateSidecarChecksums)
+        dependsOn(generateLoginHelperChecksum)
         into(nativeResourcesDir)
 
         from(project.file("src/desktopMain/resources")) {
-            include("windows/*.dll", "windows/*.exe", "linux/*.so", "linux/bgutil*", "macos/*.dylib", "macos/bgutil*")
+            include("windows/*.dll", "windows/metro-wv2-helper.exe", "linux/*.so", "macos/*.dylib")
         }
 
         if (platform == "win") {
             from(project.file("src/desktopMain/resources/logo.png")) { into("windows") }
         }
-        from(sidecarChecksumResourcesDir)
+        from(loginHelperChecksumDir)
     }
 
 val desktopJavaLauncher =
@@ -431,7 +447,7 @@ tasks.withType<JavaExec>().configureEach {
     javaLauncher.set(desktopJavaLauncher)
     val rootProjectDir = layout.projectDirectory.asFile.parentFile ?: rootDir
     workingDir = rootProjectDir
-    environment("MALLOC_ARENA_MAX", "4")
+    environment("MALLOC_ARENA_MAX", "2")
     if (platform == "linux") {
         environment("WEBKIT_DMABUF_RENDERER_FORCE_SHM", providers.environmentVariable("WEBKIT_DMABUF_RENDERER_FORCE_SHM").orElse("1").get())
         environment("MALLOC_MMAP_THRESHOLD_", providers.environmentVariable("MALLOC_MMAP_THRESHOLD_").orElse("131072").get())
@@ -626,15 +642,35 @@ tasks.withType<Test>().configureEach {
 }
 
 val sentryDebugMetaProperties = layout.buildDirectory.file("generated/sentry/sentry-debug-meta.properties")
-val sentrySourceRevision =
-    providers
-        .gradleProperty("metrolist.sourceRevision")
-        .orElse(providers.environmentVariable("GITHUB_SHA"))
-        .map(String::trim)
-        .filter { it.matches(Regex("[0-9a-fA-F]{40}")) }
-        .orElse("local")
-        .get()
-val sentryBundleId = UUID.nameUUIDFromBytes("com.metrolist.desktop:$platform:$appVersion:$sentrySourceRevision".encodeToByteArray())
+// Match the source roots uploaded by upload-desktop-sentry, independent of checkout path and Git history.
+val sentryBundleId =
+    run {
+        val root = rootDir
+        val identity = "com.metrolist.desktop:$platform:$appVersion"
+        val sources =
+            fileTree(root) {
+                include("desktopApp/src/jvmMain/kotlin/**")
+                include("shared/src/commonMain/kotlin/**", "shared/src/jvmSharedMain/kotlin/**", "shared/src/desktopMain/kotlin/**")
+            }
+        sources.elements.map { files ->
+            val digest = MessageDigest.getInstance("SHA-256")
+            digest.update(identity.encodeToByteArray())
+            val paths = files.map { it.asFile.relativeTo(root).invariantSeparatorsPath }
+            for (path in paths.sorted()) {
+                digest.update(path.encodeToByteArray())
+                digest.update(0)
+                digest.update(
+                    root
+                        .resolve(path)
+                        .readText()
+                        .replace("\r\n", "\n")
+                        .encodeToByteArray(),
+                )
+                digest.update(0)
+            }
+            UUID.nameUUIDFromBytes(digest.digest()).toString()
+        }
+    }
 val generateSentryDebugMetaProperties =
     tasks.register<WriteProperties>("generateSentryDebugMetaProperties") {
         destinationFile.set(sentryDebugMetaProperties)
@@ -646,13 +682,14 @@ val generateSentryDebugMetaProperties =
 
 tasks.named<ProcessResources>("jvmProcessResources") {
     dependsOn(generateSentryDebugMetaProperties)
+    val appId = linuxAppId
+    inputs.property("linuxAppId", appId)
+    filesMatching("nucleus/nucleus-app.properties") { filter { it.replace("@LINUX_APP_ID@", appId) } }
     from(sentryDebugMetaProperties)
     from(layout.projectDirectory.dir("src/desktopMain/resources")) {
         include(
             buildList {
-                add("logo.svg")
                 add("logo.png")
-                add("logo_dark.png")
                 add("nucleus/nucleus-app.properties")
                 if (platform == "mac") add("logo.icns")
                 if (platform == "win") add("logo.ico")
@@ -730,70 +767,74 @@ compose.desktop {
             configurationFiles.from(project.file("proguard-rules.pro"))
 
             // Temurin can link from lib/modules; the Compose packaging plugin only discovers JMOD libraries.
-            val jdkHome =
-                desktopJavaLauncher
-                    .get()
-                    .metadata.installationPath.asFile
-            if (!jdkHome.resolve("jmods").isDirectory) {
-                val moduleClasses =
-                    layout.buildDirectory
-                        .dir("proguard/jdk-classes")
+            if (!isAndroidOnlyBuild) {
+                val jdkHome =
+                    desktopJavaLauncher
                         .get()
-                        .asFile
-                val libraryConfiguration =
-                    layout.buildDirectory
-                        .file("proguard/jdk-libraries.pro")
-                        .get()
-                        .asFile
-                val extractJdkClasses =
-                    tasks.register<Exec>("extractProguardJdkClasses") {
-                        inputs.file(jdkHome.resolve("lib/modules"))
-                        outputs.dir(moduleClasses)
-                        outputs.file(libraryConfiguration)
-                        commandLine(
-                            jdkHome.resolve("bin/jimage${if (platform == "win") ".exe" else ""}"),
-                            "extract",
-                            "--include=glob:**.class",
-                            "--dir=$moduleClasses",
-                            jdkHome.resolve("lib/modules"),
-                        )
-                        doFirst { moduleClasses.deleteRecursively() }
-                        doLast {
-                            check(moduleClasses.resolve("java.base/java/lang/Object.class").isFile) {
-                                "JDK runtime image extraction did not produce java.base classes"
-                            }
-                            libraryConfiguration.writeText(
-                                moduleClasses.listFiles().orEmpty().filter { it.isDirectory }.sortedBy { it.name }.joinToString("\n") {
-                                    "-libraryjars 'jdk-classes/${it.name}'(!module-info.class)"
-                                },
+                        .metadata.installationPath.asFile
+                if (!jdkHome.resolve("jmods").isDirectory) {
+                    val moduleClasses =
+                        layout.buildDirectory
+                            .dir("proguard/jdk-classes")
+                            .get()
+                            .asFile
+                    val libraryConfiguration =
+                        layout.buildDirectory
+                            .file("proguard/jdk-libraries.pro")
+                            .get()
+                            .asFile
+                    val extractJdkClasses =
+                        tasks.register<Exec>("extractProguardJdkClasses") {
+                            inputs.file(jdkHome.resolve("lib/modules"))
+                            outputs.dir(moduleClasses)
+                            outputs.file(libraryConfiguration)
+                            commandLine(
+                                jdkHome.resolve("bin/jimage${if (platform == "win") ".exe" else ""}"),
+                                "extract",
+                                "--include=glob:**.class",
+                                "--dir=$moduleClasses",
+                                jdkHome.resolve("lib/modules"),
                             )
+                            doFirst { moduleClasses.deleteRecursively() }
+                            doLast {
+                                check(moduleClasses.resolve("java.base/java/lang/Object.class").isFile) {
+                                    "JDK runtime image extraction did not produce java.base classes"
+                                }
+                                libraryConfiguration.writeText(
+                                    moduleClasses.listFiles().orEmpty().filter { it.isDirectory }.sortedBy { it.name }.joinToString("\n") {
+                                        "-libraryjars 'jdk-classes/${it.name}'(!module-info.class)"
+                                    },
+                                )
+                            }
                         }
-                    }
-                configurationFiles.from(files(libraryConfiguration).builtBy(extractJdkClasses))
+                    configurationFiles.from(files(libraryConfiguration).builtBy(extractJdkClasses))
+                }
             }
         }
 
         mainClass = "com.metrolist.desktop.MainKt"
-        javaHome =
-            (
-                providers.gradleProperty("metrolist.desktop.javaHome").orNull?.let { home ->
+        if (!isAndroidOnlyBuild) {
+            javaHome =
+                (
+                    providers.gradleProperty("metrolist.desktop.javaHome").orNull?.let { home ->
+                        val release = Properties().apply { file("$home/release").inputStream().use(::load) }
+                        val architecture = release.getProperty("OS_ARCH").trim('"')
+                        val expectedArchitectures = if (isArm64) setOf("aarch64", "arm64") else setOf("x86_64", "amd64")
+                        require(architecture in expectedArchitectures) {
+                            "Packaging JDK architecture $architecture does not match $targetArchitecture"
+                        }
+                        home
+                    } ?: desktopJavaLauncher
+                        .get()
+                        .metadata.installationPath.asFile.absolutePath
+                ).also { home ->
                     val release = Properties().apply { file("$home/release").inputStream().use(::load) }
-                    val architecture = release.getProperty("OS_ARCH").trim('"')
-                    val expectedArchitectures = if (isArm64) setOf("aarch64", "arm64") else setOf("x86_64", "amd64")
-                    require(architecture in expectedArchitectures) {
-                        "Packaging JDK architecture $architecture does not match $targetArchitecture"
+                    val javaVersion = Runtime.Version.parse(release.getProperty("JAVA_VERSION").trim('"'))
+                    require(javaVersion.feature() == 25 && javaVersion >= Runtime.Version.parse("25.0.5.1")) {
+                        "Packaging requires Java 25.0.5.1 or a newer Java 25 update to fix CVE-2026-114938; found $javaVersion."
                     }
-                    home
-                } ?: desktopJavaLauncher
-                    .get()
-                    .metadata.installationPath.asFile.absolutePath
-            ).also { home ->
-                val release = Properties().apply { file("$home/release").inputStream().use(::load) }
-                val javaVersion = Runtime.Version.parse(release.getProperty("JAVA_VERSION").trim('"'))
-                require(javaVersion.feature() == 25 && javaVersion >= Runtime.Version.parse("25.0.5.1")) {
-                    "Packaging requires Java 25.0.5.1 or a newer Java 25 update to fix CVE-2026-114938; found $javaVersion."
                 }
-            }
+        }
         jvmArgs +=
             listOf(
                 "-Dorg.slf4j.simpleLogger.log.org.freedesktop.dbus=warn",
@@ -852,6 +893,7 @@ compose.desktop {
                     add("jdk.unsupported")
                     add("jdk.localedata")
                     if (platform == "win") add("jdk.accessibility")
+                    if (platform == "win") add("jdk.crypto.mscapi")
                     if (platform == "linux") add("jdk.security.auth")
                 }
             modules(*runtimeModules.toTypedArray())
@@ -909,9 +951,9 @@ val cdsCache =
 afterEvaluate {
     tasks.withType<AbstractProguardTask>().configureEach {
         javaHome.set(
-            desktopJavaLauncher
-                .get()
-                .metadata.installationPath.asFile.absolutePath,
+            desktopJavaLauncher.map {
+                it.metadata.installationPath.asFile.absolutePath
+            },
         )
     }
     tasks.withType<AbstractJPackageTask>().configureEach {
@@ -924,8 +966,9 @@ afterEvaluate {
                 "-Xshare:auto",
                 "-XX:+VerifySharedSpaces",
                 "-XX:+AutoCreateSharedArchive",
-                "-XX:SharedArchiveFile=$cdsCache/appcds-$sentryBundleId.jsa",
             )
+            val cache = cdsCache
+            launcherJvmArgs.add(sentryBundleId.map { "-XX:SharedArchiveFile=$cache/appcds-$it.jsa" })
         }
     }
 }
